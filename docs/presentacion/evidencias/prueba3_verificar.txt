@@ -1,0 +1,14 @@
+== 1/4 Tests del núcleo (g5)
+Ran 146 tests in 41.266s
+
+OK (skipped=1)
+== 2/4 Tests de los microservicios (requiere las dependencias de services/*/requirements.lock)
+Ran 71 tests in 92.379s
+
+OK
+== 3/4 Contratos OpenAPI al día
+   OK
+== 4/4 Secretos en los cambios respecto de origin/fase2
+   OK
+
+TODO OK: puedes subir tu rama y abrir el Pull Request.
