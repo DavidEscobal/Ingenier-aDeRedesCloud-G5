@@ -1,0 +1,29 @@
+{
+  "name": "arp-3casos",
+  "provider": "openstack",
+  "networks": [
+    {"name": "a12"}, {"name": "a23"},
+    {"name": "b12"}, {"name": "b23"},
+    {"name": "c12"}, {"name": "c23"}
+  ],
+  "vms": [
+    {"name": "a1", "image": "cirros-062", "vcpus": 1, "memory_mb": 512, "disk_gb": 1, "host": "worker3",
+     "nics": [{"network": "a12"}]},
+    {"name": "a2", "image": "ubuntu-24.04-minimal-cloudimg-amd64", "vcpus": 1, "memory_mb": 1024, "disk_gb": 4,
+     "host": "worker3", "internet": true, "nics": [{"network": "a12"}, {"network": "a23"}]},
+    {"name": "a3", "image": "cirros-062", "vcpus": 1, "memory_mb": 512, "disk_gb": 1, "host": "worker3",
+     "nics": [{"network": "a23"}]},
+    {"name": "b1", "image": "cirros-062", "vcpus": 1, "memory_mb": 512, "disk_gb": 1, "host": "worker1",
+     "nics": [{"network": "b12"}]},
+    {"name": "b2", "image": "ubuntu-24.04-minimal-cloudimg-amd64", "vcpus": 1, "memory_mb": 1024, "disk_gb": 4,
+     "host": "worker1", "internet": true, "nics": [{"network": "b12"}, {"network": "b23"}]},
+    {"name": "b3", "image": "cirros-062", "vcpus": 1, "memory_mb": 512, "disk_gb": 1, "host": "worker2",
+     "nics": [{"network": "b23"}]},
+    {"name": "c1", "image": "cirros-062", "vcpus": 1, "memory_mb": 512, "disk_gb": 1, "host": "worker3",
+     "nics": [{"network": "c12"}]},
+    {"name": "c2", "image": "ubuntu-24.04-minimal-cloudimg-amd64", "vcpus": 1, "memory_mb": 1024, "disk_gb": 4,
+     "host": "worker2", "internet": true, "nics": [{"network": "c12"}, {"network": "c23"}]},
+    {"name": "c3", "image": "cirros-062", "vcpus": 1, "memory_mb": 512, "disk_gb": 1, "host": "worker1",
+     "nics": [{"network": "c23"}]}
+  ]
+}

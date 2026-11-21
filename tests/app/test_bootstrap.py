@@ -165,6 +165,16 @@ class BootstrapTests(unittest.TestCase):
                 self.assertEqual(request(gateway + "/v1/auth/logout", "POST", token=token)[0], 200)
                 self.assertEqual(request(manager + "/v1/capabilities", token=token)[0], 401)
 
+    def test_oversized_json_is_rejected_at_the_gateway(self):
+        # Plan de pruebas, EXC-16: antes un cuerpo de 3 MB llegaba al platform-manager y el usuario veía un 503.
+        with service("g5_slice_manager.main") as (manager, _):
+            with service("g5_gateway.main", SLICE_MANAGER_URL=manager, GATEWAY_MAX_JSON_BYTES="1000") as (gateway, _):
+                status, body = request(gateway + "/v1/slices", "POST", body={"course_id": "TEL141", "spec": {"name": "x" * 2000}},
+                                       headers={"Idempotency-Key": "k" * 16})
+                self.assertEqual(status, 413)
+                self.assertIn("demasiado grande", body["detail"])
+                self.assertEqual(request(gateway + "/v1/auth/login", "POST", body={"username": "admin"})[0], 422)
+
     def test_iam_outage_fails_closed(self):
         with upstream(503) as unavailable:
             with service("g5_slice_manager.main", IAM_URL=unavailable) as (manager, _):

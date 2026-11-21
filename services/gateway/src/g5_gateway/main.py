@@ -253,6 +253,24 @@ async def validation_error(request, exc):
     ]})
 
 
+MAX_JSON_BYTES = int(os.getenv("GATEWAY_MAX_JSON_BYTES", str(1024 * 1024)))
+
+
+@app.middleware("http")
+async def limite_de_cuerpo(request, call_next):
+    """Rechaza en la entrada los cuerpos JSON gigantes (413). Antes llegaban hasta el platform-manager, que cortaba la
+    conexión, y el usuario veía un 503 «servicio no disponible». La importación de imágenes tiene su propio límite."""
+    if request.method in ("POST", "PUT", "PATCH") and not request.url.path.startswith("/v1/images"):
+        try:
+            length = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            return JSONResponse(status_code=400, content={"detail": "Content-Length inválido"})
+        if length > MAX_JSON_BYTES:
+            return JSONResponse(status_code=413, content={
+                "detail": "Cuerpo demasiado grande: %d bytes (máximo %d)" % (length, MAX_JSON_BYTES)})
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def no_cache(request, call_next):
     response = await call_next(request)

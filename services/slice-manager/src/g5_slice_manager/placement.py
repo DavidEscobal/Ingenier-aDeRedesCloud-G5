@@ -123,6 +123,9 @@ class Planner:
     async def plan(self, spec, zone=None):
         """Devuelve (spec con host por VM, resumen del plan). 409 con el motivo si no hay plan."""
         provider = spec.get("provider", "linux")
+        if provider not in PROVIDERS:   # antes se consultaba al monitoreo por un proveedor inexistente → 503
+            raise HTTPException(422, "invalid_spec: proveedor no admitido (%s); use linux, openstack o auto"
+                                % str(provider)[:20])
         try:
             vms = [{"id": v["name"], "vcpus": int(v["vcpus"]), "ram_mb": int(v["memory_mb"]),
                     "disk_mb": disk_mb(v["disk_gb"]), **({"host": v["host"]} if v.get("host") else {})}

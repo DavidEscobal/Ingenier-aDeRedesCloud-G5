@@ -122,6 +122,14 @@ class SlicePlacement(unittest.TestCase):
         placed, _ = run(Env(hosts).planner().plan(spec))
         self.assertEqual(len({v["host"] for v in placed["vms"]}), 1)
 
+    def test_proveedor_inexistente_es_422_y_no_503(self):
+        # Plan de pruebas, EXC-14: antes se consultaba al monitoreo por «aws» y el usuario veía un 503.
+        spec = json.loads(json.dumps(SPEC)); spec["provider"] = "aws"
+        with self.assertRaises(HTTPException) as e:
+            run(Env([host("worker1")]).planner().plan(spec))
+        self.assertEqual(e.exception.status_code, 422)
+        self.assertIn("proveedor no admitido", e.exception.detail)
+
     def test_sin_recursos_rechaza_con_motivo(self):
         env = Env([host("worker1", ram_used_mb=3800), host("worker2", healthy=False)])
 
