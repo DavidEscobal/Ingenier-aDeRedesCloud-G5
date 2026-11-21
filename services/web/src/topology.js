@@ -6,12 +6,19 @@
 export const IDENT = /^[a-z][a-z0-9-]{0,31}$/ // nodos y segmentos
 export const NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/ // nombre visible: Ex2_G5_test
 
+export function trafficRules(vm) {
+  return {
+    inbound_rules: vm.inbound_rules ?? [],
+    outbound_rules: vm.outbound_rules ?? [{ protocol: 'all', cidr: '0.0.0.0/0' }],
+  }
+}
+
 export function toFlow(topology) {
   const nodes = topology.nodes.map((n, i) => ({
     id: n.id,
     type: 'vm',
     position: n.position || { x: 80 + (i % 6) * 170, y: 80 + Math.floor(i / 6) * 150 },
-    data: { image: n.image, vcpus: n.vcpus, memory_mb: n.memory_mb, disk_gb: n.disk_gb, ovs_bridge: !!n.ovs_bridge, internet: !!n.internet, host: n.host || '' },
+    data: { image: n.image, vcpus: n.vcpus, memory_mb: n.memory_mb, disk_gb: n.disk_gb, ovs_bridge: !!n.ovs_bridge, internet: !!n.internet, host: n.host || '', ...trafficRules(n) },
   }))
   const edges = []
   for (const s of topology.segments || []) {
@@ -76,7 +83,7 @@ export function fromFlow(nodes, edges, name, description = '') {
     name,
     description,
     nodes: vms.map((n) => ({ id: n.id, image: n.data.image, vcpus: n.data.vcpus, memory_mb: n.data.memory_mb,
-      disk_gb: n.data.disk_gb, ...(n.data.internet ? { internet: true } : {}),
+      disk_gb: n.data.disk_gb, ...trafficRules(n.data), ...(n.data.internet ? { internet: true } : {}),
       ...(n.data.ovs_bridge ? { ovs_bridge: true } : {}),
       ...(n.data.host ? { host: n.data.host } : {}), position: round(n.position) })),
     segments,
@@ -87,6 +94,16 @@ function round(p) {
   return { x: Math.round(p.x), y: Math.round(p.y) }
 }
 
+function validIPv4Network(value) {
+  const parts = String(value).split('/')
+  const bytes = parts[0].split('.')
+  if (parts.length > 2 || bytes.length !== 4 || bytes.some(b => !/^(0|[1-9]\d{0,2})$/.test(b) || Number(b) > 255)) return false
+  const prefix = parts[1] ?? '32'
+  if (!/^(0|[1-9]\d?)$/.test(prefix) || Number(prefix) > 32) return false
+  const ip = bytes.reduce((n, b) => n * 256 + Number(b), 0)
+  return ip % 2 ** (32 - Number(prefix)) === 0
+}
+
 // Comprobaciones locales rápidas; el Topology Manager vuelve a validar todo al guardar o compilar.
 export function localProblems(topology) {
   const problems = []
@@ -94,6 +111,18 @@ export function localProblems(topology) {
   if (!NAME.test(topology.name)) problems.push('Nombre: empieza con letra; letras, números, _ o - (máx. 64). Ej.: Ex2_G5_test')
   if (topology.nodes.length === 0) problems.push('Agrega al menos una VM.')
   if (topology.nodes.length > 16) problems.push('Máximo 16 VMs por topología.')
+  for (const vm of topology.nodes) {
+    for (const [field, rules] of Object.entries(trafficRules(vm))) {
+      rules.forEach((rule, i) => {
+        const label = `${vm.id}, regla de ${field === 'inbound_rules' ? 'entrada' : 'salida'} ${i + 1}`
+        if (!validIPv4Network(rule.cidr)) problems.push(`${label}: indica una IP o una dirección de red IPv4 con su prefijo.`)
+        const { port_min: low, port_max: high } = rule
+        if ((low != null || high != null) && !(Number.isInteger(low) && Number.isInteger(high) && low >= 1 && low <= high && high <= 65535)) {
+          problems.push(`${label}: indica ambos puertos entre 1 y 65535 en orden, o deja ambos vacíos.`)
+        }
+      })
+    }
+  }
   for (const s of topology.segments) {
     if (s.kind === 'bus' && s.members.length < 2) problems.push(`El bus ${s.id} necesita al menos 2 VMs conectadas.`)
   }

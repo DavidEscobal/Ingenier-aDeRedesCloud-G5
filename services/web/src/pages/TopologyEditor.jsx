@@ -3,7 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useEdgesState, useNodesState } from '@xyflow/react'
 import { TopologyCanvas } from '../TopologyCanvas.jsx'
 import { Api } from '../api.js'
-import { download, freeId, fromFlow, IDENT, localProblems, toFlow } from '../topology.js'
+import { download, freeId, fromFlow, IDENT, localProblems, toFlow, trafficRules } from '../topology.js'
+import { TrafficRules } from '../TrafficRules.jsx'
 
 function sizeOf(data, sizes) {
   return sizes.find((s) => s.vcpus === data.vcpus && s.memory_mb === data.memory_mb && s.disk_gb === data.disk_gb)
@@ -274,19 +275,26 @@ export default function TopologyEditor() {
                   <label className="checkbox">
                     <input type="checkbox" checked={!!selectedNode.data.internet}
                       onChange={(e) => updateSelected({ internet: e.target.checked })} />
-                    Salida a Internet <small className="muted">(SSH e ICMP desde fuera)</small>
+                    Salida a Internet
                   </label>
-                  <label className="checkbox">
+                  {selectedNode.data.ovs_bridge && <label className="checkbox">
                     <input type="checkbox" checked={!!selectedNode.data.ovs_bridge}
                       onChange={(e) => updateSelected({ ovs_bridge: e.target.checked })} />
-                    Usar como switch OVS <small className="muted">(Ubuntu, enlaces de datos sin IP)</small>
-                  </label>
+                    Configuración OVS automática del borrador anterior
+                  </label>}
                   <label>Servidor
                     <select value={selectedNode.data.host || ''} onChange={(e) => updateSelected({ host: e.target.value })}>
                       <option value="">Automático</option>
                       {availableHosts.map((h) => <option key={h} value={h}>{h}</option>)}
                     </select>
                   </label>
+                  <p className="hint">Las reglas se aplican a todas las interfaces de esta VM. Las respuestas a conexiones permitidas pueden regresar.</p>
+                  {cluster === 'linux' && selectedNode.data.internet && <p className="hint">Si permites SSH (TCP 22), el historial del slice mostrará el puerto externo asignado.</p>}
+                  {['inbound', 'outbound'].map(direction => {
+                    const field = direction + '_rules'
+                    return <TrafficRules key={direction} direction={direction} rules={trafficRules(selectedNode.data)[field]}
+                      onChange={rules => updateSelected({ [field]: rules })} />
+                  })}
                 </>
               )}
             </div>

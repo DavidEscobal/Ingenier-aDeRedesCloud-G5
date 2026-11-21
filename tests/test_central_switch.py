@@ -14,6 +14,7 @@ class CentralSwitchTests(unittest.TestCase):
         cfg = linux['central_fabric']['linux']
         self.assertEqual((cfg['circuits'][0]['host'], cfg['circuits'][0]['uplink']), ('server1', 'fa:16:3e:6f:9f:c4'))
         self.assertEqual(linux['gateway']['data_mac'], 'fa:16:3e:d8:d5:ea')
+        self.assertEqual(linux['gateway']['management_mac'], 'fa:16:3e:41:aa:ad')
         os_cfg = plan('openstack', 701, 2, [501, 510], ('g5ext', 600), 800)['central_fabric']['openstack']
         self.assertEqual(os_cfg['external_circuit']['uplink'], 'fa:16:3e:f3:ab:ae')
         self.assertEqual(os_cfg['circuits'][-1]['uplink'], 'fa:16:3e:0f:0a:9a')
@@ -29,6 +30,19 @@ class CentralSwitchTests(unittest.TestCase):
             self.assertEqual(mapped_interface(os_cfg['circuits'][0]['uplink'], Path(tmp)), 'ens42')
             with self.assertRaises(AgentError):
                 mapped_interface('fa:16:3e:00:00:00', Path(tmp))
+
+    def test_linux_wan_rejects_control_and_accepts_data_vlan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = Agent(dict(role='gateway', state_dir=tmp, management_interface='mgmt', external_interface='mgmt'))
+            agent.cfg['data_mac'] = 'fa:16:3e:d8:d5:ea'
+            with self.assertRaisesRegex(AgentError, 'MPLink1'):
+                agent.gateway_data('a'*32)
+            agent.cfg['external_interface'] = 'datos.100'
+            with patch('g5.agent.mapped_interface', return_value='ens4'), patch.object(agent, 'gateway') as gateway, \
+                    patch('g5.agent.output', side_effect=['[{"link":"datos","linkinfo":{"info_kind":"vlan"}}]',
+                                                          'br-datos', 'br-datos', '"internal"']):
+                agent.gateway_data('a'*32)
+                gateway.assert_called_once_with('a'*32)
 
     def test_shared_trunk_provision_preserves_existing_tenant_vlans(self):
         cfg = dict(role='switch', name='ovs1', bridge='g5-l2', segment_range=[301, 310],

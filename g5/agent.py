@@ -23,6 +23,11 @@ import sys
 import time
 from pathlib import Path
 
+if __package__:
+    from .traffic_rules import circuit_flows
+else:  # El wrapper usa python -I; el instalador coloca ambos módulos en este directorio de root.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from traffic_rules import circuit_flows
 
 class AgentError(Exception):
     pass
@@ -435,6 +440,7 @@ class Agent:
                 self.check_uplinks(self.all_circuits())
                 for slot in self.all_circuits():
                     self.check_circuit(slot)
+                self.replay_filters()
             return report
         with self.lock('fabric'):
             bridge = self.cfg['bridge']
@@ -523,10 +529,12 @@ class Agent:
             logical_tag = self.cfg['external_tag'] if s == self.cfg.get('external_circuit') else s['vlan']
             for name, target, other, vid in ((peer, uplinks[s['uplink']], port, s['vlan']), (port, bridge, peer, logical_tag)):
                 if name in rules:
+                    peer_name = output('ovs-vsctl', 'get', 'Interface', name, 'options:peer').strip('"')
+                    if peer_name != other:
+                        self.check_filter_path(s)
                     ensure(output('ovs-vsctl', 'get', 'Port', name, 'external_ids:g5_fabric').strip('"') == owner
                            and output('ovs-vsctl', 'port-to-br', name) == target
-                           and output('ovs-vsctl', 'get', 'Interface', name, 'type').strip('"') == 'patch'
-                           and output('ovs-vsctl', 'get', 'Interface', name, 'options:peer').strip('"') == other,
+                           and output('ovs-vsctl', 'get', 'Interface', name, 'type').strip('"') == 'patch',
                            'Puerto existente ajeno o circuito cambiado: ' + name)
                     leased = output('ovs-vsctl', '--if-exists', 'get', 'Port', name, 'external_ids:g5_slice').strip('"')
                     ensure(rules[name][0] == 'access' and
@@ -568,7 +576,7 @@ class Agent:
             if transport not in bridges:
                 self.check_normal_bridge(transport)
                 bridges[transport] = set(output('ovs-vsctl', 'list-ports', transport).splitlines()) | {transport}
-            peer = output('ovs-vsctl', 'get', 'Interface', slot['port'], 'options:peer').strip('"')
+            peer = self.transport_peer(slot)
             members = {p for p in bridges[transport] if carries_vlan(rules[p], slot['vlan'])}
             ensure(transport != self.cfg['bridge'] and members == {uplink, peer},
                    'VLAN %s no aislada en su troncal y patch' % slot['vlan'])
@@ -579,10 +587,9 @@ class Agent:
         ensure(output('ovs-vsctl', 'port-to-br', port) == bridge, 'Bridge central incorrecto')
         ensure(output('ovs-vsctl', 'get', 'Interface', port, 'type').strip('"') == 'patch',
                'Se esperaba el extremo patch del circuito')
-        peer = output('ovs-vsctl', 'get', 'Interface', port, 'options:peer').strip('"')
+        peer = self.transport_peer(slot)
         transport = output('ovs-vsctl', 'port-to-br', peer)
-        ensure(output('ovs-vsctl', 'get', 'Interface', peer, 'options:peer').strip('"') == port and
-               transport != bridge and output('ovs-vsctl', 'port-to-br', slot['uplink']) == transport and
+        ensure(transport != bridge and output('ovs-vsctl', 'port-to-br', slot['uplink']) == transport and
                output('ovs-vsctl', 'get', 'Port', peer, 'tag') == str(slot['vlan']),
                'El extremo de transporte no corresponde a la VLAN del circuito')
         uplink = slot['uplink']
@@ -594,6 +601,81 @@ class Agent:
         for endpoint in (peer, port):
             ensure(output('ovs-vsctl', 'get', 'Port', endpoint, 'vlan_mode').strip('"') == 'access',
                    'Cada extremo del circuito requiere vlan_mode=access')
+
+    @staticmethod
+    def port_owner(port):
+        return output('ovs-vsctl', '--if-exists', 'get', 'Port', port, 'external_ids:g5_slice').strip('"')
+
+    def transport_peer(self, slot):
+        port = slot['port']
+        peer = output('ovs-vsctl', 'get', 'Interface', port, 'options:peer').strip('"')
+        if peer == 'g5b%d' % slot['vlan']:
+            self.check_filter_path(slot)
+            return 'g5t%d' % slot['vlan']
+        ensure(output('ovs-vsctl', 'get', 'Interface', peer, 'options:peer').strip('"') == port,
+               'Patch sin par recíproco en ' + port)
+        return peer
+
+    def check_filter_path(self, slot):
+        wire = slot['vlan']
+        bridge = 'g5f%d' % wire
+        owner = self.port_owner(slot['port'])
+        ensure(re.fullmatch('[0-9a-f]{32}', owner) and output('ovs-vsctl', 'get', 'Bridge', bridge,
+               'external_ids:g5_slice').strip('"') == owner, 'Filtro sin propietario válido')
+        self.check_filter_bridge(wire)
+        for end, near in (('g5t%d' % wire, 'g5a%d' % wire), (slot['port'], 'g5b%d' % wire)):
+            for left, right in ((end, near), (near, end)):
+                ensure(output('ovs-vsctl', 'get', 'Interface', left, 'options:peer').strip('"') == right,
+                       'El circuito no atraviesa su filtro')
+
+    def check_filter_bridge(self, wire):
+        bridge = 'g5f%d' % wire
+        ports = ['g5a%d' % wire, 'g5b%d' % wire]
+        ensure(output('ovs-vsctl', 'get-fail-mode', bridge) == 'secure' and
+               not output('ovs-vsctl', 'get-controller', bridge) and
+               set(output('ovs-vsctl', 'list-ports', bridge).splitlines()) == set(ports), 'Bridge de reglas inválido')
+        for index, name in enumerate(ports, 1):
+            ensure(output('ovs-vsctl', 'get', 'Interface', name, 'ofport') == str(index) and
+                   output('ovs-vsctl', 'get', 'Interface', name, 'type').strip('"') == 'patch',
+                   'Puerto OpenFlow de filtro incorrecto')
+
+    def restore_filters(self):
+        ensure(self.cfg['role'] == 'switch' and self.cfg.get('circuits'), 'Se requiere un OVS central')
+        with self.lock('fabric'):
+            self.replay_filters()
+        return {'ok': True}
+
+    def replay_filters(self):
+        for path in (self.root / 'switch').glob('circuits-*.json'):
+            sid = ident(path.stem[len('circuits-'):], r'[0-9a-f]{32}')
+            for a in json.loads(path.read_text()):
+                if 'inbound_rules' in a and self.port_owner(a['port']) == sid:
+                    self.check_filter_path(a)
+                    self.prepare_filter(sid, a)
+
+    def prepare_filter(self, sid, a):
+        wire = a['vlan']
+        bridge, transport = 'g5f%d' % wire, 'g5t%d' % wire
+        flows = circuit_flows(a)
+        owner = output('ovs-vsctl', '--if-exists', 'get', 'Bridge', bridge, 'external_ids').strip()
+        if owner:
+            ensure(output('ovs-vsctl', 'get', 'Bridge', bridge, 'external_ids:g5_slice').strip('"') == sid,
+                   'Bridge de reglas ocupado')
+        else:
+            commands = ['add-br', bridge, '--', 'set', 'Bridge', bridge, 'fail_mode=secure',
+                        'protocols=OpenFlow14', 'external_ids:g5_slice=' + sid]
+            for index, near, far in ((1, 'g5a%d' % wire, transport), (2, 'g5b%d' % wire, a['port'])):
+                commands += ['--', 'add-port', bridge, near, '--', 'set', 'Interface', near, 'type=patch',
+                             'options:peer=' + far, 'ofport_request=' + str(index)]
+            output('ovs-vsctl', '--timeout=8', *commands)
+        self.check_filter_bridge(wire)
+        if self.port_owner(a['port']) != sid:  # aún aislado, elimina el estado de un arrendamiento anterior
+            output('ovs-appctl', 'dpctl/flush-conntrack', 'zone=%d' % (32768 + wire))
+        output('ovs-ofctl', '-O', 'OpenFlow14', '--bundle', 'replace-flows', bridge, '-', input=flows)
+
+    def circuit_connect_filtered(self, sid, attachments, **_):
+        ensure(any('inbound_rules' in a for a in attachments), 'Faltan reglas de VM')
+        return self.circuit_connect(sid, attachments)
 
     def circuit_connect(self, sid, attachments, **_):
         ident(sid, r'[0-9a-f]{32}')
@@ -615,6 +697,9 @@ class Agent:
                 port = a['port']
                 slot = slots.get(port)
                 ensure(slot and slot['host'] == a['host'] and slot['vlan'] == a['vlan'], 'Circuito desconocido')
+                if 'inbound_rules' in a:
+                    circuit_flows(a)  # validar antes de la primera escritura en OVSDB
+                    ensure(self.transport_peer(slot) == 'g5t%d' % a['vlan'], 'Se requiere un circuito G5 para reglas de VM')
                 segment = tag(a['segment'])
                 ensure(lo <= segment <= hi or segment == self.cfg.get('external_tag'), 'Segmento no autorizado')
                 self.check_circuit(slot)
@@ -622,11 +707,20 @@ class Agent:
                 current = output('ovs-vsctl', 'get', 'Port', port, 'tag')
                 if current == str(segment) and output('ovs-vsctl', '--if-exists', 'get', 'Port', port,
                                                       'external_ids:g5_slice').strip('"') == sid:
+                    if 'inbound_rules' in a:
+                        self.check_filter_path(slot)
                     continue
                 ensure(current == str(slot['vlan']) and 'g5_slice' not in owner, 'Circuito ocupado')
                 changes += ['--', 'wait-until', 'Port', port, 'tag=' + current,
                             '--', 'set', 'Port', port, 'tag=' + str(segment), 'external_ids:g5_slice=' + sid]
+                if 'inbound_rules' in a:
+                    wire = a['vlan']
+                    changes += ['--', 'set', 'Interface', port, 'options:peer=g5b%d' % wire,
+                                '--', 'set', 'Interface', 'g5t%d' % wire, 'options:peer=g5a%d' % wire]
             atomic(path, attachments)
+            for a in attachments:
+                if 'inbound_rules' in a:
+                    self.prepare_filter(sid, a)
             if changes:
                 output('ovs-vsctl', '--timeout=8', *changes)
         return {'connected': len(attachments)}
@@ -649,6 +743,18 @@ class Agent:
                     else:
                         ensure(not owner and output('ovs-vsctl', 'get', 'Port', port, 'tag') == str(a['vlan']),
                                'El circuito no está en cuarentena')
+                    if 'inbound_rules' in a:
+                        wire = a['vlan']
+                        bridge = 'g5f%d' % wire
+                        if owner == sid:
+                            changes += ['--', 'set', 'Interface', port, 'options:peer=g5t%d' % wire,
+                                        '--', 'set', 'Interface', 'g5t%d' % wire, 'options:peer=' + port]
+                        # El journal precede a la creación del filtro. También cubre fallos a media preparación.
+                        filter_owner = output('ovs-vsctl', '--if-exists', 'get', 'Bridge', bridge,
+                                              'external_ids:g5_slice').strip('"')
+                        if filter_owner == sid:
+                            changes += ['--', 'wait-until', 'Bridge', bridge, 'external_ids:g5_slice=' + sid,
+                                        '--', 'del-br', bridge]
                 if changes:
                     output('ovs-vsctl', '--timeout=8', *changes)
                 path.unlink()
@@ -1192,6 +1298,21 @@ class Agent:
         f.append(['-j', 'DROP'])
         return hostip, wanip, chains, hooks, rules
 
+    def gateway_data(self, sid, **_):
+        """Comprueba en server4 que la interfaz de NAT sale por su enlace físico a ovs1."""
+        ensure(self.cfg['role'] == 'gateway' and self.cfg.get('data_mac'), 'Falta la MAC de datos de server4')
+        ext = self.cfg['external_interface']
+        ensure(ext != self.cfg['management_interface'], 'La salida de las VMs no puede usar MPLink1')
+        iface = json.loads(output('ip', '-j', '-d', 'link', 'show', 'dev', ext))[0]
+        # La IP externa puede estar en un puerto OVS interno o en su subinterfaz VLAN Linux.
+        parent = iface['link'] if iface.get('linkinfo', {}).get('info_kind') == 'vlan' else ext
+        physical = mapped_interface(self.cfg['data_mac'])
+        bridge = output('ovs-vsctl', 'port-to-br', physical)
+        ensure(parent != self.cfg['management_interface'] and output('ovs-vsctl', 'iface-to-br', parent) == bridge
+               and output('ovs-vsctl', 'get', 'Interface', parent, 'type').strip('"') == 'internal',
+               'La interfaz externa de server4 debe llegar a ovs1 por su bridge de datos')
+        return self.gateway(sid)
+
     def gateway(self, sid, **_):
         ensure(self.cfg['role'] == 'gateway', 'Nodo no es gateway')
         plan = self.load(sid); n = self.names(plan)
@@ -1515,7 +1636,7 @@ def main():
     request = json.loads(line.decode())
     action = request.pop('action')
     actions = ('doctor', 'bootstrap', 'prepare', 'image_status', 'image_receive', 'cache_gc',
-               'circuit_plan', 'circuit_connect', 'circuit_disconnect', 'fabric_add', 'fabric_delete', 'network', 'gateway', 'vm_ensure', 'vm_stop', 'guest_setup', 'guest_probe', 'inventory', 'qinq_capture', 'inspect', 'delete',
+               'circuit_plan', 'circuit_connect', 'circuit_connect_filtered', 'circuit_disconnect', 'restore_filters', 'fabric_add', 'fabric_delete', 'network', 'gateway', 'gateway_data', 'vm_ensure', 'vm_stop', 'guest_setup', 'guest_probe', 'inventory', 'qinq_capture', 'inspect', 'delete',
                'diag_datapath', 'diag_capture', 'diag_ovs', 'diag_console', 'metrics')
     ensure(action in actions, 'Acción no admitida')
     if action == 'image_receive':

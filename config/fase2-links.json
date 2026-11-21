@@ -1,6 +1,7 @@
 {
   "source": "mac+interfaces-fase2.pdf, VNRT, Fase 2",
   "mac_prefix": "fa:16:3e",
+  "planes": {"control": ["MPLink1", "MPLink2"], "vm_data": {"linux": "ovs1", "openstack": "ovs2"}},
   "columns": ["id", "node_a", "mac_suffix_a", "node_b", "mac_suffix_b"],
   "links": [
     [0, "app", "5d:05:51", "ovs1", "50:f8:93"],

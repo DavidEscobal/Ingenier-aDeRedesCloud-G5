@@ -80,6 +80,7 @@ class OpenStackDriverTests(OpenStackFixture):
         for vm in spec['vms']:
             vm['host'] = 'worker1'
         spec['vms'][1]['internet'] = True
+        spec['vms'][1].update(inbound_rules=[dict(protocol='tcp', cidr='192.0.2.10/32', port_min=443, port_max=443)], outbound_rules=[])
         self.cloud.add_external()
         with self.assertRaisesRegex(Fault, 'inventario'):
             self.create(spec)
@@ -111,7 +112,15 @@ class OpenStackDriverTests(OpenStackFixture):
         matches = [p for p in self.cloud.ports.values() if p['device_id'] and p['mac_address'] == reservation['mac_address']]
         self.assertEqual(len(matches), 1)
         self.assertEqual(matches[0]['fixed_ips'][0]['ip_address'], reservation['fixed_ips'][0]['ip_address'])
-        self.assertTrue(any(node == 'ovs2' and action == 'circuit_connect' for node, action, _ in self.app.backend.calls))
+        [attached] = [params['attachments'] for node, action, params in self.app.backend.calls
+                      if node == 'ovs2' and action == 'circuit_connect_filtered']
+        self.assertTrue(all('inbound_rules' in a for a in attached))
+        filtered = [a for a in attached if a['inbound_rules']]
+        self.assertEqual(len(filtered), len(spec['vms'][1]['nics']) + 1)
+        self.assertEqual([a['segment'] for a in filtered if a['dhcp_client']], [700])
+        self.assertTrue(all(a['inbound_rules'] == spec['vms'][1]['inbound_rules'] and not a['outbound_rules'] for a in filtered))
+        outer_rules = list(self.cloud.security_group_rules.values())
+        self.assertTrue(any(r['direction'] == 'ingress' and not r.get('protocol') for r in outer_rules))
         self.store.mutate(row['id'], 'profesor', True, 'central-delete', 'delete')
         self.app.engine.process_one()
         self.assertEqual(self.store.get_slice(row['id'])['status'], 'DELETED')

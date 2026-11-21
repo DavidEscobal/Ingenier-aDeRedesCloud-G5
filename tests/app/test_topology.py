@@ -141,14 +141,33 @@ class GeneratorTests(unittest.TestCase):
         for cluster in ("openstack", "linux"):
             doc.cluster = cluster
             spec = compile_spec(doc, cluster, "Ex2_G5_demo")
-            bridge, = [vm for vm in spec["vms"] if vm.get("ovs_bridge")]
-            self.assertEqual(bridge["name"], "vm4")
+            bridge, = [vm for vm in spec["vms"] if vm["name"] == "vm4"]
+            self.assertNotIn("ovs_bridge", bridge)
+            self.assertTrue(all("ip" not in nic for nic in bridge["nics"]))
+            self.assertIn({"protocol": "icmp", "cidr": "10.100.10.0/24"}, bridge["inbound_rules"])
             self.assertEqual({x["network"] for x in bridge["nics"]}, {"l14", "l34", "l45"})
             self.assertEqual({vm["name"] for vm in spec["vms"] if vm.get("internet")}, {"vm4", "vm5"})
             self.assertTrue(all("host" not in vm for vm in spec["vms"]))
+        # Compatibilidad con el modo automático guardado por versiones anteriores.
+        next(n for n in doc.nodes if n.id == "vm4").ovs_bridge = True
         doc.segments[2].addressed = True
         with self.assertRaisesRegex(CompileError, "sin IP"):
             compile_spec(doc, "linux")
+
+    def test_vm_rules_round_trip_and_empty_egress(self):
+        doc = generate("lineal", 2).model_dump(mode="json")
+        node = doc["nodes"][0]
+        self.assertEqual(node["inbound_rules"], [])
+        self.assertEqual(node["outbound_rules"][0]["cidr"], "0.0.0.0/0")
+        node["outbound_rules"] = []
+        node["inbound_rules"] = [dict(protocol="tcp", cidr="10.0.0.3/32", port_min=80, port_max=81)]
+        for provider in ("openstack", "linux"):
+            spec = compile_spec(Topology.model_validate(doc), provider)
+            self.assertEqual(spec["vms"][0]["inbound_rules"], node["inbound_rules"])
+            self.assertEqual(spec["vms"][0]["outbound_rules"], [])
+        for invalid in (dict(cidr="::/0"), dict(protocol="icmp"), dict(port_max=2), dict(port_min=0)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                Topology.model_validate(dict(doc, nodes=[dict(node, inbound_rules=[dict(node["inbound_rules"][0], **invalid)]), doc["nodes"][1]]))
 
 
 class TopologyServiceTests(unittest.TestCase):

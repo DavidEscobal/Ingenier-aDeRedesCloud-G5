@@ -54,8 +54,9 @@ def validate_spec(spec, config):
         ranges.append(net)
     ids, addresses = set(), set()
     for vm in vms:
-        fields(vm, ('name', 'worker', 'image', 'vcpus', 'memory_mb', 'disk_gb', 'nics', 'internet', 'guest', 'ovs_bridge'),
+        fields(vm, ('name', 'worker', 'image', 'vcpus', 'memory_mb', 'disk_gb', 'nics', 'internet', 'guest', 'ovs_bridge', 'inbound_rules', 'outbound_rules'),
                ('name', 'worker', 'image', 'vcpus', 'memory_mb', 'disk_gb', 'nics'))
+        fabric.check_policy(vm, config)
         slug(vm['name'])
         require(vm['name'] not in ids, 'VM repetida')
         ids.add(vm['name'])
@@ -210,6 +211,7 @@ class LinuxDriver(ProviderDriver):
                 nic['mac'] = '02:' + ':'.join(h[i:i+2] for i in range(0, 10, 2))
             db.execute('INSERT INTO allocations VALUES(?,?,?,?,?,?,?,?)',
                        (sid, vm['name'], worker, vm['vcpus'], vm['memory_mb'], vm['disk_gb'], vm['image'], vnc))
+        self.reserve_ssh_ports(db, plan)
         for pub in plan['publications']:
             require(not db.execute('SELECT 1 FROM ports WHERE protocol=? AND port=?', (pub['protocol'], pub['external_port'])).fetchone(),
                     'Puerto externo reservado', 409)
@@ -222,6 +224,24 @@ class LinuxDriver(ProviderDriver):
         fabric.reserve(self.cfg, db, sid, plan, 'linux')
         for link_svid in svids[1:]:
             db.execute('INSERT INTO link_svids VALUES(?,?)', (link_svid, sid))
+
+    def reserve_ssh_ports(self, db, plan):
+        """La puerta Linux comparte una IP externa. Cada VM con SSH autorizado necesita un puerto DNAT distinto."""
+        ports = plan['publications']
+        used = {row[0] for row in db.execute("SELECT port FROM ports WHERE protocol='tcp'")}
+        used.update(p['external_port'] for p in ports if p['protocol'] == 'tcp')
+        first, last = self.cfg['public_port_range']
+        free = (p for p in range(first, last + 1) if p not in used)
+        for vm in plan['vms']:
+            if not vm['internet'] or any(p['vm'] == vm['name'] and p['protocol'] == 'tcp' and p['guest_port'] == 22 for p in ports):
+                continue
+            sources = sorted({r['cidr'] for r in vm.get('inbound_rules', [])
+                              if r['protocol'] in ('tcp', 'all') and r.get('port_min', 1) <= 22 <= r.get('port_max', 65535)})
+            if sources:
+                port = next(free, None)
+                require(port is not None, 'Sin puerto externo libre para SSH', 409)
+                ports.append(dict(vm=vm['name'], network=vm['nics'][0]['network'], protocol='tcp',
+                                  guest_port=22, external_port=port, allowed_sources=sources))
 
     def plan_transport(self, plan):
         """QinQ (por defecto) o VXLAN entre servidores.
@@ -295,7 +315,13 @@ class LinuxDriver(ProviderDriver):
                 require(result.get('transport') == 'central' and sorted(result.get('circuits', [])) == expected,
                         'El agente no confirmó los circuitos centrales en ' + node, 503)
         self.parallel([lambda node=node: worker(node) for node in nodes])
-        self.retry(self.cfg['gateway']['name'], 'gateway', ctx, sid=sid)
+        filtered = any('inbound_rules' in vm for vm in plan['vms'])
+        uses_wan = any(vm['internet'] for vm in plan['vms']) or bool(plan['publications'])
+        action = 'gateway_data' if filtered and uses_wan else 'gateway'
+        self.retry(self.cfg['gateway']['name'], action, ctx, sid=sid)
+        for p in plan['publications']:
+            if p['protocol'] == 'tcp' and p['guest_port'] == 22:
+                ctx.event('SSH', '%s → %s:%d' % (p['vm'], self.cfg['gateway']['external_ip'], p['external_port']))
         ctx.event('NETWORK_READY', 'Transporte %s y política IPv4 aplicados' %
                   (plan['fabric']['switch'] if plan.get('fabric') else plan.get('transport', 'qinq')))
 

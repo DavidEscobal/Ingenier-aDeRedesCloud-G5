@@ -33,6 +33,12 @@ jobs:
         run: python -m unittest discover -s tests
       - name: Tests de los microservicios
         run: PYTHONPATH="$APP_PATH" python -m unittest discover -s tests/app
+      - name: Tráfico IPv4 en OVS con dos VMs simuladas en el mismo compute
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y openvswitch-switch iputils-ping tcpdump
+          sudo systemctl start openvswitch-switch
+          sudo env PYTHONPATH=. python3 tests/integration/central_vm_rules.py
       - name: Contratos OpenAPI al día
         run: |
           PYTHONPATH="$APP_PATH" python scripts/export_app_contracts.py

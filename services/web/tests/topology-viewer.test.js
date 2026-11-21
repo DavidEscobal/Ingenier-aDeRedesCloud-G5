@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { sliceToFlow, toFlow } from '../src/topology.js'
+import { fromFlow, sliceToFlow, toFlow } from '../src/topology.js'
+
+test('las reglas de cada VM sobreviven al editor, incluido bloquear toda la salida', () => {
+  const inbound_rules = [{ protocol: 'tcp', cidr: '192.0.2.1/32', port_min: 22, port_max: 22 }]
+  const graph = toFlow({ nodes: [{ id: 'a', inbound_rules, outbound_rules: [] }, { id: 'b' }] })
+  const [a, b] = fromFlow(graph.nodes, graph.edges, 'reglas').nodes
+  assert.deepEqual(a.inbound_rules, inbound_rules)
+  assert.deepEqual(a.outbound_rules, [])
+  assert.deepEqual(b.inbound_rules, [])
+  assert.deepEqual(b.outbound_rules, [{ protocol: 'all', cidr: '0.0.0.0/0' }])
+})
 
 test('el detalle conserva las VMs aisladas, recursos y enlaces compartidos por dos VMs', () => {
   const { nodes, edges } = sliceToFlow([

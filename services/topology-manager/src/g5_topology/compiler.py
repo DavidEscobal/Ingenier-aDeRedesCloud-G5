@@ -49,6 +49,8 @@ def compile_spec(topology: Topology, provider: str, name: str | None = None):
             nics[m].append({"network": s.id, "ip": f"192.168.{k}.{10 + index[m]}"})
     vms = [{"name": n.id, "image": n.image, "vcpus": n.vcpus, "memory_mb": n.memory_mb,
             "disk_gb": int(n.disk_gb) if float(n.disk_gb).is_integer() else n.disk_gb,  # 2.5 solo si hace falta
+            "inbound_rules": [rule.model_dump(exclude_none=True) for rule in n.inbound_rules],
+            "outbound_rules": [rule.model_dump(exclude_none=True) for rule in n.outbound_rules],
             "nics": nics[n.id], **({"ovs_bridge": True} if n.ovs_bridge else {}), **({"internet": True} if n.internet else {}), **({"host": n.host} if n.host else {})}
            for n in topology.nodes]
     return {"name": name or topology.name, "provider": provider, "networks": networks, "vms": vms}

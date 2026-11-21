@@ -12,7 +12,8 @@ def plan(provider, first, per_host, segments, external=None, external_wire=None)
     prefix = inventory['mac_prefix'] + ':'
     linux = provider == 'linux'
     indices = range(2, 6) if linux else range(7, 10)
-    switch, mgmt_link = ('ovs1', 21) if linux else ('ovs2', 22)
+    switch = inventory['planes']['vm_data'][provider]
+    mgmt_link = 21 if linux else 22
     lo, hi = segments
     last = first + len(indices) * per_host - 1
     if not (per_host > 0 and 1 <= first <= last < 4095 and 1 <= lo <= hi < 4095 and (hi < first or last < lo)):
@@ -38,7 +39,10 @@ def plan(provider, first, per_host, segments, external=None, external_wire=None)
         if peer != switch:
             raise ValueError('El enlace VNRT no llega al switch del clúster')
         if linux:
-            endpoint = {'data_mac': prefix + host_mac}
+            control_host, control_mac, control_switch, _ = links[link + 11]
+            if control_host != host or control_switch != inventory['planes']['control'][0]:
+                raise ValueError('El enlace de control no corresponde al servidor Linux')
+            endpoint = {'data_mac': prefix + host_mac, 'management_mac': prefix + control_mac}
             if host == 'server4':
                 fragment['gateway'] = endpoint
             else:

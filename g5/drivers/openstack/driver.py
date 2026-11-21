@@ -5,11 +5,9 @@ Recuperación: cada recurso se anota PENDING en el diario `resources` antes del 
 busca por nombre antes de crearlo, así un reintento o un reinicio no duplica nada.
 La segmentación la asigna Neutron (tenant_network_types vlan sobre physnet1): sin túneles.
 
-R5 (salida a Internet y acceso desde fuera): una VM con `internet: true` recibe como primera NIC un puerto en la red
-provider compartida `external` (flat/physnet0, 10.60.10.0/24, el rango de G5 accesible por la VPN), con IP por DHCP
-y ruta por defecto hacia 10.60.10.1. No hay routers ni NAT de Neutron (no se usan redes self-service). Ese puerto,
-y solo ese, lleva port security con el grupo de seguridad del slice: entra únicamente SSH e ICMP desde los orígenes
-configurados y sale todo; los enlaces del laboratorio siguen sin filtros.
+R5: la NIC de Internet recibe DHCP de external. Con circuitos centrales, ovs2 filtra cada NIC según la política
+de su VM. En el puerto externo, Neutron conserva anti-spoofing y el límite de orígenes del operador. Los planes
+anteriores mantienen su grupo de entrada SSH/ICMP.
 """
 import concurrent.futures
 import copy
@@ -109,8 +107,9 @@ def validate_spec(spec, config):
         ranges.append(net)
     ids, addresses = set(), set()
     for vm in vms:
-        fields(vm, ('name', 'image', 'vcpus', 'memory_mb', 'disk_gb', 'nics', 'host', 'zone', 'internet', 'ovs_bridge'),
+        fields(vm, ('name', 'image', 'vcpus', 'memory_mb', 'disk_gb', 'nics', 'host', 'zone', 'internet', 'ovs_bridge', 'inbound_rules', 'outbound_rules'),
                ('name', 'image', 'vcpus', 'memory_mb', 'disk_gb', 'nics'))
+        fabric.check_policy(vm, config)
         vm.setdefault('internet', False)
         require(type(vm['internet']) is bool, 'internet debe ser booleano')
         slug(vm['name'])
@@ -401,8 +400,8 @@ class OpenStackDriver(ProviderDriver):
         ctx.event('OS_PROJECT', plan['project_name'])
 
         filler = placeholder_cidrs(plan['networks'], self.os_cfg.get('placeholder_pool', PLACEHOLDER_POOL), plan['vms'])
-        external, group = (self.external_access(ctx, plan, pid) if any(v.get('internet') for v in plan['vms'])
-                           else (None, None))
+        external, groups = (self.external_access(ctx, plan, pid) if any(v.get('internet') for v in plan['vms'])
+                            else (None, {}))
         subnets = {}
         def network(key, cidr, vlan=None):
             name = 'g5-%s-%s' % (ctx.sid[:8], key)
@@ -460,7 +459,8 @@ class OpenStackDriver(ProviderDriver):
             ports, inet_mtu, unaddressed = [], None, []
             if vm.get('internet'):  # primera NIC: DHCP de la red provider, ruta por defecto y acceso por la VPN
                 inet_net = external
-                inet_body = {'name': vm['inet_os_name'], 'port_security_enabled': True, 'security_groups': [group]}
+                inet_body = {'name': vm['inet_os_name'], 'port_security_enabled': True,
+                             'security_groups': [groups['inbound_rules' in vm]]}
                 if plan.get('fabric'):
                     # IPAM y DHCP siguen en la red external compartida. La reserva no se conecta a Nova.
                     lease_key = vm['name'] + '..external'
@@ -529,33 +529,51 @@ class OpenStackDriver(ProviderDriver):
         return 'Instancias ACTIVE en Nova: ' + detail
 
     def external_access(self, ctx, plan, pid):
-        """Red provider de salida y grupo de seguridad del slice (solo SSH e ICMP de entrada). Devuelve sus IDs."""
+        """Conserva anti-spoofing y el límite de orígenes del operador en la NIC externa."""
         name = self.os_cfg.get('external_network', 'external')
         sources = self.os_cfg.get('external_allowed_sources', ['0.0.0.0/0'])
         network = self.find('network', '/v2.0/networks', 'networks', name=name)
         require(network, 'No existe la red provider %s para la salida a Internet (R5)' % name, 409)
-        group = self.ensure(ctx, 'security_group', 'internet',
+        groups = {}
+        for filtered in sorted({'inbound_rules' in vm for vm in plan['vms'] if vm.get('internet')}):
+            key = 'filtered' if filtered else 'internet'
+            group_name = 'g5-%s-%s' % (ctx.sid[:8], key) if filtered else plan['security_group']
+            groups[filtered] = self.external_group(ctx, pid, key, group_name, sources, filtered)
+        ctx.event('OS_INTERNET', '%s: %s' % (name, ', '.join(v['name'] for v in plan['vms'] if v.get('internet'))))
+        return network['id'], groups
+
+    def external_group(self, ctx, pid, key, group_name, sources, filtered):
+        group = self.ensure(ctx, 'security_group', key,
                             lambda: self.find('network', '/v2.0/security-groups', 'security_groups', pid,
-                                              name=plan['security_group'], project_id=pid),
+                                              name=group_name, project_id=pid),
                             lambda: self.call('POST', 'network', '/v2.0/security-groups', {'security_group': {
-                                'name': plan['security_group'], 'description': 'G5 slice %s: SSH e ICMP de entrada' % plan['name']}},
+                                'name': group_name, 'description': 'G5 acceso externo ' + key}},
                                 pid)['security_group'])
         rules = self.call('GET', 'network', '/v2.0/security-group-rules?security_group_id=' + group['id'],
                           project_id=pid)['security_group_rules']
-        present = {(r.get('protocol'), r.get('port_range_min'), r.get('remote_ip_prefix'))
-                   for r in rules if r.get('direction') == 'ingress'}
+        if filtered and not any(r.get('direction') == 'egress' and r.get('ethertype') == 'IPv4' and
+                                not r.get('protocol') and not r.get('remote_group_id') and
+                                not r.get('remote_address_group_id') and r.get('remote_ip_prefix') in (None, '0.0.0.0/0')
+                                for r in rules):
+            self.call('POST', 'network', '/v2.0/security-group-rules', {'security_group_rule': {
+                'security_group_id': group['id'], 'direction': 'egress', 'ethertype': 'IPv4',
+                'remote_ip_prefix': '0.0.0.0/0'}}, pid)
+        present = {(r.get('protocol'), r.get('port_range_min'), r.get('remote_ip_prefix') or '0.0.0.0/0')
+                   for r in rules if r.get('direction') == 'ingress' and r.get('ethertype') == 'IPv4'
+                   and not r.get('remote_group_id') and not r.get('remote_address_group_id')}
         for source in sources:
-            for protocol, port in INGRESS:
+            # En circuitos filtrados, OVS2 ya aplica la política individual de cada VM.
+            for protocol, port in ([(None, None)] if filtered else INGRESS):
                 if (protocol, port, source) in present:
                     continue
                 rule = {'security_group_id': group['id'], 'direction': 'ingress', 'ethertype': 'IPv4',
-                        'protocol': protocol, 'remote_ip_prefix': source}
+                                'remote_ip_prefix': source}
+                if protocol:
+                    rule['protocol'] = protocol
                 if port:
                     rule.update(port_range_min=port, port_range_max=port)
                 self.call('POST', 'network', '/v2.0/security-group-rules', {'security_group_rule': rule}, pid)
-        ctx.event('OS_INTERNET', '%s (%s): entrada SSH e ICMP desde %s' % (
-            name, ', '.join(v['name'] for v in plan['vms'] if v.get('internet')), ', '.join(sources)))
-        return network['id'], group['id']
+        return group['id']
 
     # ---- borrado ------------------------------------------------------------------------------
     def cleanup(self, plan, ctx):

@@ -38,6 +38,7 @@ def install(backend, names, packages):
         subprocess.run(ssh + ['umask 077; mkdir ' + shlex.quote(remote)], check=True)
         try:
             files = {'agent.py': (Path(__file__).parent / 'agent.py').read_bytes(),
+                     'traffic_rules.py': (Path(__file__).parent / 'traffic_rules.py').read_bytes(),
                      'node.json': (json.dumps(cfg, indent=2) + '\n').encode(),
                      'g5-cluster-agent': b'#!/bin/sh\nexec /usr/bin/python3 -I /opt/g5-cluster/agent.py\n'}
             for filename, content in files.items():
@@ -60,14 +61,35 @@ if test "$role" = worker; then
     id g5qemu >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin g5qemu
 fi
 install -d -m 0755 -o root -g root /opt/g5-cluster /etc/g5-cluster
+install -m 0644 -o root -g root "$stage/traffic_rules.py" /opt/g5-cluster/traffic_rules.py
 install -m 0644 -o root -g root "$stage/agent.py" /opt/g5-cluster/agent.py
 install -m 0600 -o root -g root "$stage/node.json" /etc/g5-cluster/node.json
 install -m 0755 -o root -g root "$stage/g5-cluster-agent" /usr/local/sbin/g5-cluster-agent
 printf '%s\n' 'ubuntu ALL=(root) NOPASSWD: /usr/local/sbin/g5-cluster-agent ""' > "$stage/sudoers"
 visudo -cf "$stage/sudoers"
 install -m 0440 -o root -g root "$stage/sudoers" /etc/sudoers.d/g5-cluster-agent
+if test "$5" = yes; then
+    cat > "$stage/g5-restore-rules.service" <<'UNIT'
+[Unit]
+Description=Restaurar reglas IPv4 de circuitos G5
+After=openvswitch-switch.service ovs-vswitchd.service
+PartOf=openvswitch-switch.service ovs-vswitchd.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardInput=data
+StandardInputText={"action":"restore_filters"}
+ExecStart=/usr/local/sbin/g5-cluster-agent
+[Install]
+WantedBy=openvswitch-switch.service
+UNIT
+    install -m 0644 -o root -g root "$stage/g5-restore-rules.service" /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl enable --now g5-restore-rules.service
+fi
 '''
-            command = 'sudo -n bash -s -- ' + ' '.join(shlex.quote(v) for v in (remote, name, node['role'], 'yes' if packages else 'no'))
+            values = (remote, name, node['role'], 'yes' if packages else 'no', 'yes' if cfg.get('circuits') else 'no')
+            command = 'sudo -n bash -s -- ' + ' '.join(shlex.quote(v) for v in values)
             subprocess.run(ssh + [command], input=script.encode(), check=True)
             print(name + ': agente instalado; bootstrap aún pendiente')
         finally:

@@ -3,7 +3,18 @@
 Cada NIC tiene su propia VLAN de transporte. Únicamente el bridge central une
 los extremos de un segmento, incluso si dos NIC pertenecen al mismo compute.
 """
-from ..model import require
+from ..model import Fault, require
+from ..traffic_rules import validate_rules
+
+
+def check_policy(vm, config):
+    if config.get('require_central_fabric') or 'inbound_rules' in vm or 'outbound_rules' in vm:
+        vm.setdefault('inbound_rules', [])
+        vm.setdefault('outbound_rules', [dict(protocol='all', cidr='0.0.0.0/0')])
+        try:
+            validate_rules(vm)
+        except ValueError as error:
+            raise Fault(str(error))
 
 
 def reserve(config, db, sid, plan, provider):
@@ -11,6 +22,8 @@ def reserve(config, db, sid, plan, provider):
     require(provider in fabrics or not config.get('require_central_fabric'),
             'Falta el inventario de circuitos para ' + provider, 503)
     if provider not in fabrics:
+        require(not any('inbound_rules' in vm for vm in plan['vms']),
+                'Las reglas de VM requieren circuitos en el OVS central', 503)
         return
     cfg = fabrics[provider]
     switch = cfg['name']
@@ -49,23 +62,27 @@ def reserve(config, db, sid, plan, provider):
         db.execute('INSERT INTO fabric_leases VALUES(?,?,?)', (switch, tag, sid))
     attachments = []
 
-    def allocate(host, segment):
+    def allocate(host, segment, vm=None, dhcp=False):
         slot = next((s for s in slots if s['host'] == host and s['vlan'] not in used), None)
         require(slot is not None, 'Falta un circuito libre para ' + str(host), 409)
         wire = slot['vlan']
         used.add(wire)
         attachments.append(dict(host=host, port=slot['port'], vlan=wire, segment=segment))
+        if vm and 'inbound_rules' in vm:
+            attachments[-1].update(inbound_rules=vm['inbound_rules'], outbound_rules=vm['outbound_rules'], dhcp_client=dhcp)
         db.execute('INSERT INTO fabric_leases VALUES(?,?,?)', (switch, wire, sid))
         return wire
 
     for vm in plan['vms']:
         host = vm.get('worker') if provider == 'linux' else vm.get('host')
         require(host, 'La VM requiere un servidor resuelto por VM Placement', 409)
-        for nic in vm['nics']:
-            nic['wire_vlan'] = allocate(host, segments[nic['network']])
+        for index, nic in enumerate(vm['nics']):
+            dhcp = provider == 'linux' and index == 0 and vm.get('internet', False) and any(
+                n['name'] == nic['network'] and n.get('dhcp') for n in plan['networks'])
+            nic['wire_vlan'] = allocate(host, segments[nic['network']], vm, dhcp)
         if provider == 'openstack' and vm.get('internet'):
             require(external is not None, 'Falta VLAN externa validada', 503)
-            vm['external_vlan'] = allocate(host, external)
+            vm['external_vlan'] = allocate(host, external, vm, True)
     if provider == 'linux':
         for net in plan['networks']:
             if 'cidr' in net:
@@ -78,7 +95,10 @@ def reserve(config, db, sid, plan, provider):
 
 def connect(backend, plan):
     fabric = plan['fabric']
-    backend.call(fabric['switch'], 'circuit_connect', sid=plan['id'], attachments=fabric['attachments'])
+    filtered = any('inbound_rules' in a for a in fabric['attachments'])
+    # Un agente antiguo debe rechazar la operación antes de conectar el primer circuito.
+    action = 'circuit_connect_filtered' if filtered else 'circuit_connect'
+    backend.call(fabric['switch'], action, sid=plan['id'], attachments=fabric['attachments'])
 
 
 def disconnect(backend, plan):

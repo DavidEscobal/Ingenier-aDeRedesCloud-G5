@@ -61,6 +61,7 @@ class EX1Tests(unittest.TestCase):
         slots = [dict(host=host, uplink='up%d' % h, port='p%d-%d' % (h, i), vlan=200 + 20*h + i)
                  for h, host in enumerate(hosts) for i in range(16)]
         self.cfg['central_fabric'] = {'linux': dict(name='ovs1', role='switch', segment_range=[501, 560], circuits=slots)}
+        self.spec['vms'][0].update(inbound_rules=[], outbound_rules=[])
         job = self.create()
         self.app.engine.process_one()
         row = self.store.get_slice(job['slice_id'])
@@ -76,7 +77,10 @@ class EX1Tests(unittest.TestCase):
                 self.assertEqual(members[wires[-1]]['host'], self.cfg['gateway']['name'])
             self.assertEqual(len(wires), len(set(wires)))
             self.assertEqual(len({members[w]['segment'] for w in wires}), 1)
-        self.assertIn(('ovs1', 'circuit_connect'), [(n,a) for n,a,_ in self.backend.calls])
+        self.assertIn(('ovs1', 'circuit_connect_filtered'), [(n,a) for n,a,_ in self.backend.calls])
+        for nic in plan['vms'][0]['nics']:
+            self.assertEqual(members[nic['wire_vlan']]['outbound_rules'], [])
+        self.assertTrue(all('inbound_rules' not in members[n['gateway_vlan']] for n in plan['networks'] if 'gateway_vlan' in n))
 
     def test_exact_vm_workers_flavors(self):
         plan=self.plan()
@@ -85,6 +89,21 @@ class EX1Tests(unittest.TestCase):
             self.assertEqual((v['vcpus'],v['memory_mb']),(1,512))
             self.assertEqual(v['disk_gb'],2.2 if v['name'] in ('vm1','vm3','vm4','vm5') else 1)
         self.assertEqual(self.cfg['gateway']['name'],'server4')
+
+    def test_linux_ssh_publication_requires_both_internet_and_an_allow_rule(self):
+        from g5.drivers.linux import LinuxDriver
+        ssh = dict(protocol='tcp', port_min=22, port_max=22, cidr='192.0.2.5/32')
+        guests = [dict(name='n%d' % i, internet=internet, inbound_rules=rules, nics=[{'network':'inet'}])
+                  for i, (internet, rules) in enumerate(((True, [ssh]), (True, []), (False, [ssh]), (True, [ssh])))]
+        plan = dict(publications=[], vms=guests)
+        driver = LinuxDriver(self.cfg)
+        with self.store.tx() as db:
+            driver.reserve_ssh_ports(db, plan)
+            driver.reserve_ssh_ports(db, plan)
+        pubs = plan['publications']
+        self.assertEqual([p['vm'] for p in pubs], ['n0', 'n3'])
+        self.assertNotEqual(pubs[0]['external_port'], pubs[1]['external_port'])
+        self.assertEqual(pubs[0]['allowed_sources'], ['192.0.2.5/32'])
     def test_edges_and_broadcast_domains(self):
         p=self.plan()
         expected={('vm1','vm2'),('vm2','vm3'),('vm1','vm4'),('vm3','vm4'),('vm4','vm5'),('vm5','vm6')}

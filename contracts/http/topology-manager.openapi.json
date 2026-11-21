@@ -765,6 +765,22 @@
             "title": "Internet",
             "default": false
           },
+          "inbound_rules": {
+            "items": {
+              "$ref": "#/components/schemas/TrafficRule"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Inbound Rules"
+          },
+          "outbound_rules": {
+            "items": {
+              "$ref": "#/components/schemas/TrafficRule"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Outbound Rules"
+          },
           "host": {
             "anyOf": [
               {
@@ -930,6 +946,57 @@
           "nodes"
         ],
         "title": "Topology"
+      },
+      "TrafficRule": {
+        "properties": {
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "all",
+              "tcp",
+              "udp",
+              "icmp"
+            ],
+            "title": "Protocol"
+          },
+          "cidr": {
+            "type": "string",
+            "title": "Cidr"
+          },
+          "port_min": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 65535.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port Min"
+          },
+          "port_max": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 65535.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port Max"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "protocol",
+          "cidr"
+        ],
+        "title": "TrafficRule"
       },
       "ValidationError": {
         "properties": {

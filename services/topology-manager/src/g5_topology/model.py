@@ -6,6 +6,7 @@
 """
 import os
 import json
+import ipaddress
 import re
 from typing import Literal
 
@@ -64,6 +65,21 @@ class Position(Model):
     y: float = Field(ge=-100000, le=100000)
 
 
+class TrafficRule(Model):
+    protocol: Literal["all", "tcp", "udp", "icmp"]
+    cidr: str
+    port_min: int | None = Field(default=None, strict=True, ge=1, le=65535)
+    port_max: int | None = Field(default=None, strict=True, ge=1, le=65535)
+
+    @model_validator(mode="after")
+    def check_rule(self):
+        self.cidr = str(ipaddress.IPv4Network(self.cidr))
+        if self.port_min is not None or self.port_max is not None:
+            if self.protocol not in ("tcp", "udp") or None in (self.port_min, self.port_max) or self.port_min > self.port_max:
+                raise ValueError("El rango requiere TCP o UDP y dos puertos en orden ascendente")
+        return self
+
+
 class Node(Model):
     id: Ident = Field(pattern=IDENT)
     image: str = Field(min_length=1, max_length=64)
@@ -72,6 +88,8 @@ class Node(Model):
     disk_gb: float = Field(ge=1, le=2048)  # admite 2.5 (Anexo del Ex2)
     ovs_bridge: bool = False  # unir las interfaces de datos sin IPv4 dentro de Ubuntu
     internet: bool = False  # salida a Internet: Linux por la puerta del slice; OpenStack por la red provider external (R5)
+    inbound_rules: list[TrafficRule] = Field(default_factory=list, max_length=32)
+    outbound_rules: list[TrafficRule] = Field(default_factory=lambda: [TrafficRule(protocol="all", cidr="0.0.0.0/0")], max_length=32)
     host: str | None = Field(default=None, pattern=IDENT)  # servidor fijo (Ex2 paso 3); None = automático
     position: Position | None = None
 
