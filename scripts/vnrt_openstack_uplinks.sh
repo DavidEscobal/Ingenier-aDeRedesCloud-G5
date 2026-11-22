@@ -3,6 +3,21 @@
 set -eu -o pipefail
 die() { echo "STOP: $*" >&2; exit 1; }
 ovs() { ovs-vsctl --timeout=10 "$@"; }
+heartbeat() {
+    openstack network agent show "$1" -f json | python3 -c '
+import json, sys
+a = json.load(sys.stdin)
+if a.get("host") != sys.argv[1] or str(a.get("alive")).lower() not in ("true", ":-)", "up"):
+    sys.exit("OVS agent is not alive on " + sys.argv[1])
+for field in ("last_heartbeat_at", "heartbeat_timestamp"):
+    value = a.get(field)
+    if value and value != "None":
+        print(value)
+        break
+else:
+    sys.exit("No heartbeat timestamp in the agent response.")
+' "$2"
+}
 headnode_mode() {
     [[ $(hostname -s) == headnode ]] || die 'Use the authenticated headnode console.'
     if [[ $1 == headnode-check ]]; then
@@ -12,14 +27,12 @@ headnode_mode() {
             python3 -c 'import json,sys; print("\n".join(a["ID"] for a in json.load(sys.stdin) if a["Agent Type"] == "Open vSwitch agent"))')
         [[ $agent_id =~ ^[a-fA-F0-9-]{36}$ ]] || die 'Expected a single OVS agent.'
         local before after
-        before=$(openstack network agent show "$agent_id" -f value -c heartbeat_timestamp)
-        [[ -n $before && $before != None ]] || die 'No baseline heartbeat'
+        before=$(heartbeat "$agent_id" "$target")
         for attempt in {1..15}; do
             sleep 3
-            after=$(openstack network agent show "$agent_id" -f value -c heartbeat_timestamp)
-            if [[ -n $after && $after != None && $after != "$before" ]]; then
-                openstack network agent show "$agent_id" -c host -c alive -c heartbeat_timestamp
-                echo "$target heartbeat advanced from $before to $after"
+            after=$(heartbeat "$agent_id" "$target")
+            if [[ $after > "$before" ]]; then
+                echo "$target OVS agent alive; heartbeat advanced from $before to $after"
                 return
             fi
         done
@@ -140,16 +153,44 @@ RESTORE_POOL
     systemctl start "$unit.service" && systemctl stop "$unit.timer"
     die 'Neutron API failed the restart check. Inspect restoration on the headnode.'
 }
+prepare_netplan() {
+    # Keep the VLAN declaration and its Ethernet parent in the same Netplan document.
+    python3 - "$1/etc/netplan/config.yaml" "$2" <<'PY' || return 1
+from pathlib import Path
+import sys
+import yaml
+
+path = Path(sys.argv[1])
+doc = yaml.safe_load(path.read_text())
+network = doc['network']
+nics = network['ethernets']
+if 'ens3' not in nics or sys.argv[2] + '/24' not in nics.get('ens4', {}).get('addresses', []):
+    sys.exit('Invalid staged parent or management address. Recheck the staged Netplan file.')
+vlans = network.setdefault('vlans', {})
+if 'ens3.901' in vlans:
+    sys.exit('VLAN ens3.901 is already defined in the candidate.')
+vlans['ens3.901'] = {'id': 901, 'link': 'ens3', 'dhcp4': False, 'dhcp6': False, 'link-local': []}
+network.setdefault('version', 2)
+temp = path.with_suffix('.new')
+with temp.open('x') as stream:
+    yaml.safe_dump(doc, stream, default_flow_style=False)
+temp.replace(path)
+PY
+    netplan generate --root-dir "$1"
+}
+
+# Allow the offline regression test to exercise these same helpers.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 case ${1:-} in
     headnode-plan|headnode-check) headnode_mode "$@"; exit ;;
     headnode-apply) apply_pool; exit ;;
-    stage|cutover|status|restore) ;;
+    stage|preflight|cutover|status|restore) ;;
     '') [[ $(hostname -s) == worker1 ]] || die 'Select stage or cutover STAGE for this host.'
         shopt -s nullglob
         stages=(/root/g5-openstack-worker1-*)
         [[ ${#stages[@]} == 1 ]] || die 'Select the validated worker1 directory using cutover STAGE.'
         set -- cutover "${stages[0]}" ;;
-    *) die 'Select stage, cutover STAGE, status, headnode-plan, headnode-apply or headnode-check HOST.' ;;
+    *) die 'Select stage, preflight STAGE, cutover STAGE, status, headnode-plan, headnode-apply or headnode-check HOST.' ;;
 esac
 node=$(hostname -s)
 case "$node" in
@@ -242,7 +283,6 @@ restore() {
     echo 'Restoring management, br-vlan and br-provider.'
     ovs --if-exists del-port br-provider ens3.901 -- --if-exists del-port br-vlan ens3
     cp -p "$original" "$live"
-    rm -f -- "$overlay"
     if ip link show dev ens3.901 >/dev/null 2>&1; then ip link delete dev ens3.901; fi
     if ip -o -4 addr show dev ens4 | grep -Fq "$addr/24"; then ip addr del "$addr/24" dev ens4; fi
     timeout 90 netplan apply
@@ -286,19 +326,12 @@ ping -I ens3 -c 2 -W 2 "$gw"
 run=$(mktemp -d "$stage/pilot-XXXXXXXX")
 install -m 700 "$0" "$run/pilot.sh"
 cp -a "$stage/candidate" "$run/candidate"
-carrier=$run/candidate$overlay
-cat > "$carrier" <<'YAML'
-network:
-  version: 2
-  vlans:
-    ens3.901:
-      id: 901
-      link: ens3
-      dhcp4: false
-      dhcp6: false
-      link-local: []
-YAML
-netplan generate --root-dir "$run/candidate"
+combined=$run/candidate$live
+prepare_netplan "$run/candidate" "$addr"
+if [[ $1 == preflight ]]; then
+    echo "PREFLIGHT OK $node: validated management on ens4 and ens3.901 on ens3"
+    exit
+fi
 unit=g5-$node-rollback-$(date +%s)
 systemd-run --on-active=12min --unit="$unit" /bin/bash "$run/pilot.sh" restore "$stage"
 systemctl is-active --quiet "$unit.timer"
@@ -315,8 +348,7 @@ trap 'exit 1' HUP INT TERM
 ovs del-port br-provider ens4.901 -- del-port br-vlan ens4
 # Keep the old VLAN device available, down and detached, for recovery.
 ip link set ens4.901 down
-install -m 600 "$candidate" "$live"
-install -m 600 "$carrier" "$overlay"
+install -m 600 "$combined" "$live"
 timeout 90 netplan apply
 wait_for mgmt_ready ens4
 wait_for test -e /sys/class/net/ens3.901
