@@ -14,6 +14,18 @@ agent_json='{"host":"worker1","alive":false,"last_heartbeat_at":"2026-11-22T08:3
 if heartbeat test-id worker1; then exit 1; fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
+cfg="$tmp/ml2_conf.ini"
+touch "$cfg"
+printf 'NEUTRON_PLUGIN_CONFIG="%s"\n' "$cfg" > "$tmp/defaults"
+printf 'neutron-server\0--config-file\0%s\0' "$cfg" > "$tmp/cmdline"
+confirm_ml2_config "$tmp/cmdline" "$cfg" "$tmp/defaults"
+printf 'neutron-server: master [neutron-server --config-file=%s]\0\0' "$cfg" > "$tmp/cmdline"
+confirm_ml2_config "$tmp/cmdline" "$cfg" "$tmp/defaults"
+printf 'neutron-server --config-file=%s.old\0' "$cfg" > "$tmp/cmdline"
+if confirm_ml2_config "$tmp/cmdline" "$cfg" "$tmp/defaults"; then exit 1; fi
+printf 'neutron-server --config-file=%s\0' "$cfg" > "$tmp/cmdline"
+printf 'NEUTRON_PLUGIN_CONFIG=/wrong/file\n' > "$tmp/defaults"
+if confirm_ml2_config "$tmp/cmdline" "$cfg" "$tmp/defaults"; then exit 1; fi
 mkdir -p "$tmp/etc/netplan"
 cat > "$tmp/etc/netplan/config.yaml" <<'YAML'
 network:

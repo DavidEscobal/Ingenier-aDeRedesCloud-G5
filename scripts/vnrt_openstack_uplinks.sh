@@ -96,6 +96,34 @@ else:
     print('Automatic VLAN ranges:', new)
 PY
 }
+confirm_ml2_config() {
+    python3 - "$@" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+cmdline, cfg, defaults = map(Path, sys.argv[1:])
+args = cmdline.read_bytes().decode().rstrip('\0').split('\0')
+sources = [args[i+1] for i, arg in enumerate(args[:-1]) if arg == '--config-file']
+sources.extend(arg.partition('=')[2] for arg in args if arg.startswith('--config-file='))
+if any(Path(p).is_absolute() and Path(p).resolve() == cfg for p in sources):
+    sys.exit(0)
+
+# Neutron can replace argv with a single display title. Corroborate that
+# title with the packaged launcher's explicit plugin setting.
+if len(args) == 1 and defaults.is_file():
+    fields = args[0].strip().rstrip(']').split()
+    settings = re.findall(r'^[ \t]*NEUTRON_PLUGIN_CONFIG[ \t]*=[ \t]*(.*)$', defaults.read_text(), re.M)
+    expected = str(cfg)
+    plugin_matches = len(settings) == 1 and settings[0].strip() in (
+        expected, '"' + expected + '"', "'" + expected + "'")
+    title_matches = '--config-file=' + expected in fields or any(
+        a == '--config-file' and b == expected for a, b in zip(fields, fields[1:]))
+    if plugin_matches and title_matches:
+        sys.exit(0)
+sys.exit('Cannot confirm the ML2 file in the running process arguments; inspect the service before applying.')
+PY
+}
 apply_pool() {
     [[ $EUID == 0 && $(hostname -s) == headnode ]] || die 'Use the authenticated root shell on headnode.'
     local plan_dir report cfg before candidate pid unit restore
@@ -110,15 +138,7 @@ apply_pool() {
     cfg=$(realpath /etc/neutron/plugins/ml2/ml2_conf.ini)
     systemctl is-active --quiet neutron-server || die 'Identify the active Neutron API deployment before applying.'
     pid=$(systemctl show neutron-server -p MainPID --value)
-    python3 - "$pid" "$cfg" <<'PY'
-from pathlib import Path
-import sys
-args = Path('/proc', sys.argv[1], 'cmdline').read_bytes().decode().split('\0')
-sources = [args[i+1] for i,a in enumerate(args[:-1]) if a == '--config-file']
-sources.extend(a.split('=',1)[1] for a in args if a.startswith('--config-file='))
-if Path(sys.argv[2]) not in [Path(p).resolve() for p in sources]:
-    sys.exit('Cannot confirm the ML2 file in the running process arguments; inspect the service before applying.')
-PY
+    confirm_ml2_config "/proc/$pid/cmdline" "$cfg" /etc/default/neutron-server
     cmp "$before" "$cfg"
     restore=$plan_dir/switch-pool.sh
     cat > "$restore" <<'RESTORE_POOL'
