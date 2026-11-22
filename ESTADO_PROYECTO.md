@@ -1,6 +1,32 @@
 # ESTADO DEL PROYECTO — PUCP Private Cloud Orchestrator G5
 
-> **Leer primero en cada sesión nueva.** Última actualización local: 2026-11-21.
+> **Leer primero en cada sesión nueva.** Última actualización del 2026-11-22.
+
+## 2026-11-22 — Reanudación del laboratorio VNRT (prioridad EX2: OpenStack)
+
+### Linux tras el cambio de interfaces
+
+| Nodo | Estado y evidencia |
+|---|---|
+| `server1` | Verificado por consola. La IP `192.168.201.1/24` y la ruta por defecto vía `192.168.201.10` quedaron en `ens4` hacia MPLink1. El único puerto de `br-int` es `ens3` hacia `ovs1`. El gateway recibió los tres ecos y aprendió la MAC de `ens4`. El temporizador de reversión quedó inactivo. |
+| `server2`, `server3` | El operador informó que terminó el cambio equivalente, conservando las IP de gestión `.2` y `.3`. En `server2` el primer intento se detuvo antes de modificar la red. El procedimiento corregido conserva tanto el modo VLAN implícito como el modo trunk explícito. Queda por archivar la salida final de estos dos nodos. |
+| `server4` | El operador informó que terminó el cambio base de la cabecera Linux, con gestión `.4` en `ens4` y `ens3` hacia `ovs1`. Antes del cambio, la lista de namespaces estaba vacía y la consulta de NAT no devolvió reglas coincidentes. La salida a Internet de los slices sigue pendiente. |
+
+Cada servidor conserva una copia de Netplan y del estado previo de OVS en su directorio local `/root/g5-before-fabric-server*-*`. Las MAC y los enlaces de VNRT se conservaron. La conectividad de gestión comprueba el cambio de interfaces. La aceptación del plano de datos requiere capturas con VMs de un slice nuevo.
+
+### Punto exacto para retomar Linux
+
+1. **Primer paso pendiente en `app`.** Crear una copia privada de `~/g5-app/deploy/platform-config/cluster.json` y consultar `svid_range`, `transit_pool`, `management_networks`, los campos externos de `gateway` y los circuitos Linux. El operador confirmó que esta etapa y las siguientes del procedimiento Linux siguen sin ejecutar. El último inventario observado en `/run/g5/cluster.json` carecía de circuitos centrales para ambos proveedores y asignaba la NAT de `server4` a `ens3` con la IP de gestión `192.168.201.4`.
+2. Revisar las reglas de enrutamiento de `server4`, el reenvío y la NAT de `gateway`, y los puertos de `ovs1`. La propuesta, pendiente de reserva, usa VLAN 4000–4063 para circuitos y 4064 para la salida de `server4` por `ovs1` (puertos `ens7` y `ens9`). Se propuso `172.31.254.0/30` con `.1` en el gateway y `.2` en un puerto interno OVS de `server4`. Comprobar solapamientos y rutas de ida y retorno antes de aplicarla. Mantener la ruta de gestión por MPLink1.
+3. Completar el acceso de servicio a los switches. Desde `platform-manager` respondieron los puertos reenviados 5815 y 5825, y falló el acceso directo a las IP de gestión. Ambos switches presentaron la misma clave de host ED25519. El operador informó que instaló la clave pública del servicio. Falta verificar la identidad de cada destino y ejecutar `doctor` desde el servicio con confianza SSH persistente. Ajustar el inventario a la interfaz que realmente tiene la IP de gestión del switch.
+4. Integrar el inventario aprobado, instalar o actualizar agentes, revisar `circuit_plan` antes de `bootstrap` y probar la salida de un slice por `ovs1` antes de reanudar altas Linux.
+
+### OpenStack — siguiente trabajo para EX2
+
+- **Último estado observado.** En el headnode y los workers, `ens3` lleva gestión aunque su enlace VNRT llega a `ovs2`. Neutron usa `physnet1:br-vlan` sobre `ens4` hacia MPLink2. La red externa flat usa `physnet0:br-provider` con `ens4.901`. Se observaron VMs activas en los tres workers. En `ovs2` se observó conmutación `NORMAL`; falta demostrar el aislamiento de cada enlace.
+- **Primer lote entregado, pendiente de resultados.** Preparar la copia de Netplan y el registro de ambos uplinks de `worker1`, consultar agentes y VLAN asignadas desde el headnode, y comprobar puertos, agente y claves de host en `ovs2`. El corte de `worker1` requiere una ventana por la VM activa y reversión tanto de `br-vlan` como del transporte externo 901.
+- **Inventario propuesto.** VLAN 700–747 para las NIC de los tres workers y 902 para el tránsito externo al headnode. El bloque 700–747 cae dentro del rango dinámico de Neutron `physnet1:11:900`. Revisar asignaciones y reservarlo frente a la asignación automática antes de usarlo. Preservar el servicio externo actual durante la migración.
+- **Evidencia de aceptación pendiente.** Crear slices nuevos con dos VMs en el mismo worker y luego en workers distintos. Capturar unicast en los puertos previstos de `ovs2` y comprobar que el tráfico de tenant no aparece en `ens8` hacia MPLink2. Verificar con broadcast el aislamiento de un worker ajeno al enlace. Completar las pruebas de DHCP selectivo, acceso a Internet, reglas por VM, nombre del proyecto en Keystone y conmutación manual dentro de VM4.
 
 ## 2026-11-21 — R5, reglas por VM y configuración manual de VM4
 
