@@ -47,3 +47,9 @@ units=$tmp/run/systemd/network
 grep -Fx 'VLAN=ens3.901' "$units/10-netplan-ens3.network"
 grep -Fx 'Id=901' "$units/10-netplan-ens3.901.netdev"
 grep -Fx 'Address=192.168.202.2/24' "$units/10-netplan-ens4.network"
+source scripts/vnrt_headnode_external.sh
+prepare_external_vlan902 "$tmp/etc/netplan/config.yaml"
+netplan generate --root-dir "$tmp"
+grep -Fx 'VLAN=ens3.902' "$units/10-netplan-ens3.network"
+grep -Fx 'Id=902' "$units/10-netplan-ens3.902.netdev"
+if grep -Fx 'VLAN=ens3.901' "$units/10-netplan-ens3.network"; then exit 1; fi

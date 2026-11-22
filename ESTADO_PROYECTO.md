@@ -23,6 +23,8 @@ Cada servidor conserva una copia de Netplan y del estado previo de OVS en su dir
 
 ### OpenStack — siguiente trabajo para EX2
 
+**Avance VNRT comunicado el 22 de noviembre.** Se verificaron la reserva ML2 de 700–747, los siete agentes Neutron y el acceso desde platform-manager al agente de ovs2. El operador confirmó 49 puertos en g5-l2 y los extremos del circuito 902/2100. En headnode sigue activo ens3.901 en br-provider con 10.60.10.1; la red external tiene un puerto DHCP y un puerto Nova del slice anterior. El cambio a 902 usa `scripts/vnrt_headnode_external.sh` desde la consola del headnode. Su resultado, el despliegue del nuevo platform-manager y las capturas de VMs quedan pendientes. La consulta de ruta de un paquete reenviado desde 10.60.10.20 aún indica ens4 hacia 192.168.202.10 (MPLink2).
+
 El operador informó que terminó los cambios de uplinks. En el headnode, el primer intento de aplicar el rango ML2 se detuvo antes del reinicio. El proceso principal y sus hijos muestran la ruta de ML2 y el lanzador la declara en `/etc/default/neutron-server`. El script admite también el título de proceso aplanado cuando coincide con esa declaración. La última lectura del archivo activo muestra `physnet1:11:900`. Quedan pendientes la aplicación de la reserva y las pruebas de tráfico en VNRT.
 
 - **Último estado observado.** En el headnode y los workers, `ens3` lleva gestión aunque su enlace VNRT llega a `ovs2`. Neutron usa `physnet1:br-vlan` sobre `ens4` hacia MPLink2. La red externa flat usa `physnet0:br-provider` con `ens4.901`. Se observaron VMs activas en los tres workers. En `ovs2` se observó conmutación `NORMAL`; falta demostrar el aislamiento de cada enlace.
