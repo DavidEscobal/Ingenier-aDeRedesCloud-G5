@@ -1,3 +1,5 @@
+> **Pruebas OpenStack EX2 en `fase2`.** [Guía de VM switch manual y capturas en ovs2](docs/consultas/PRUEBA_OPENSTACK_OVS_MANUAL.md) · [Estado del despliegue VNRT](ESTADO_PROYECTO.md).
+>
 > **APP de microservicios (rama app):** guía de ejecución y alcance en
 > [deploy/README.md](deploy/README.md). El contenido siguiente documenta R2.
 

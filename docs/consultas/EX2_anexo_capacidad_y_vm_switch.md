@@ -2,6 +2,8 @@
 
 **Grupo 5 · TEL141 · 21/11/2026.**
 
+Este anexo registra pruebas anteriores a la promoción del fabric central en VNRT. Para evaluar un slice nuevo con cualquier VM como switch, sigue la [guía de la configuración desplegada](PRUEBA_OPENSTACK_OVS_MANUAL.md).
+
 Los números de capacidad salen del monitoreo del orquestador (Nova y agentes Linux) y de pruebas reales. El orden de
 los pasos y los tamaños de las VMs salen del documento del Ex2 2026-1, que usamos como referencia: el de 2026-2
 puede variar.
