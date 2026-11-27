@@ -1,0 +1,63 @@
+"""Instaladores del agente G5 para limitar broadcasts en OpenStack (EX2-R5-I-06).
+
+Genera un directorio por nodo con agent.py, traffic_rules.py e install.sh:
+- worker1..3 (rol compute): instala el agente, su node.json y la regla sudo del wrapper. Solo ajusta la lista de
+  VLAN del uplink de datos (ens3 en br-vlan); Neutron sigue administrando los bridges.
+- ovs2: reemplaza solo agent.py y traffic_rules.py; conserva su node.json y su sudoers.
+
+Uso: python scripts/os_compute_agent_bundle.py DESTINO   (el operador ejecuta luego `sudo bash install.sh` en cada nodo).
+"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+# MAC de la NIC de datos de cada worker hacia ovs2 (config/fase2-links.json, enlaces 7-9).
+COMPUTES = {'worker1': 'fa:16:3e:ac:75:6e', 'worker2': 'fa:16:3e:bc:b0:71', 'worker3': 'fa:16:3e:6a:6c:15'}
+
+COMMON = r'''set -eu
+here=$(dirname "$0")
+test "$(hostname -s | tr A-Z a-z)" = "$1"
+python3 -c "import ast,sys; ast.parse(open('$here/agent.py').read())"
+install -d -m 0755 -o root -g root /opt/g5-cluster /etc/g5-cluster
+install -m 0644 -o root -g root "$here/traffic_rules.py" /opt/g5-cluster/traffic_rules.py
+install -m 0644 -o root -g root "$here/agent.py" /opt/g5-cluster/agent.py
+'''
+
+COMPUTE = COMMON + r'''install -m 0600 -o root -g root "$here/node.json" /etc/g5-cluster/node.json
+printf '#!/bin/sh\nexec /usr/bin/python3 -I /opt/g5-cluster/agent.py\n' > "$here/g5-cluster-agent"
+install -m 0755 -o root -g root "$here/g5-cluster-agent" /usr/local/sbin/g5-cluster-agent
+printf '%s\n' 'ubuntu ALL=(root) NOPASSWD: /usr/local/sbin/g5-cluster-agent ""' > "$here/sudoers"
+visudo -cf "$here/sudoers"
+install -m 0440 -o root -g root "$here/sudoers" /etc/sudoers.d/g5-cluster-agent
+echo '{"action":"doctor"}' | /usr/local/sbin/g5-cluster-agent
+echo; echo "$1: agente G5 instalado"
+'''
+
+SWITCH = COMMON + r'''echo '{"action":"doctor"}' | /usr/local/sbin/g5-cluster-agent
+echo; echo "$1: agente G5 actualizado"
+'''
+
+
+def head(path):
+    return subprocess.run(['git', 'show', 'HEAD:' + path], check=True, capture_output=True).stdout
+
+
+def main(dest):
+    dest = Path(dest)
+    for name in list(COMPUTES) + ['ovs2']:
+        d = dest / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / 'agent.py').write_bytes(head('g5/agent.py'))
+        (d / 'traffic_rules.py').write_bytes(head('g5/traffic_rules.py'))
+        if name in COMPUTES:
+            node = {'name': name, 'role': 'compute', 'host': '10.20.11.245', 'bridge': 'br-vlan',
+                    'data_mac': COMPUTES[name], 'management_interface': 'ens4', 'state_dir': '/var/lib/g5-cluster'}
+            (d / 'node.json').write_text(json.dumps(node, indent=2) + '\n', newline='\n')
+        script = (COMPUTE if name in COMPUTES else SWITCH).replace('"$1"', '"' + name + '"').replace('$1', name)
+        (d / 'install.sh').write_text(script, newline='\n')
+        print(d)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1])
