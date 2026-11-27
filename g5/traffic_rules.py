@@ -35,7 +35,10 @@ def circuit_flows(attachment):
     wire = attachment['vlan']
     if type(wire) != int or not 1 <= wire <= 4094 or type(attachment.get('dhcp_client')) != bool:
         raise ValueError('Circuito de seguridad inválido')
-    zone = 32768 + wire
+    # En el OVS central la zona sale del VID de transporte; en un worker (802.1Q, filtro por TAP) se asigna aparte.
+    zone = attachment.get('zone', 32768 + wire)
+    if type(zone) != int or not 1 <= zone <= 65535:
+        raise ValueError('Zona conntrack inválida')
     flows = {'table=0,priority=0 actions=drop', 'table=1,priority=0 actions=drop',
              'table=0,priority=400,vlan_tci=0x1000/0x1000 actions=drop'}
     for port, field, address in ((1, 'outbound_rules', 'nw_dst'), (2, 'inbound_rules', 'nw_src')):

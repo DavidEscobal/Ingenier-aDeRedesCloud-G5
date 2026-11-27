@@ -299,6 +299,17 @@ class Agent:
         return 'g5c' + h + '%02x' % idx, 'g5p' + h + '%02x' % idx
 
     @staticmethod
+    def vlan(plan, net):
+        """VLAN de la red dentro del bridge del slice: la C-VLAN con QinQ, la VLAN del enlace con 802.1Q."""
+        return net['svid'] if plan.get('transport') == 'dot1q' else net['cvid']
+
+    @staticmethod
+    def filter_names(tap):
+        """Bridge de reglas de un TAP (802.1Q) y su par patch: mismos 11 hex que el TAP."""
+        h = tap[3:]
+        return 'g5v' + h, 'g5y' + h, 'g5z' + h
+
+    @staticmethod
     def link_svids(plan):
         return sorted({n.get('svid', plan['svid']) for n in plan['networks']})
 
@@ -809,7 +820,9 @@ class Agent:
             ident(n['name']); tag(n['cvid'])
             if 'svid' in n:
                 tag(n['svid'])
-        ensure(plan.get('transport', 'qinq') in ('qinq', 'vxlan'), 'Transporte no admitido')
+        ensure(plan.get('transport', 'qinq') in ('qinq', 'dot1q', 'vxlan'), 'Transporte no admitido')
+        if plan.get('transport') == 'dot1q':
+            ensure(all('svid' in n for n in plan['networks']), '802.1Q requiere una VLAN por enlace')
         if plan.get('transport') == 'vxlan':
             t = plan['tunnel']
             ident(t['hub'])
@@ -980,6 +993,9 @@ class Agent:
             links = [self.link_names(plan, i) + ([x['cvid']], x['svid']) for i, x in enumerate(plan['networks'])]
         else:          # plan anterior: un solo par patch con todas las C-VLAN en la S-VLAN del slice
             links = [(n['customer'], n['provider'], [x['cvid'] for x in plan['networks']], plan['svid'])]
+        dot1q = plan.get('transport') == 'dot1q'
+        if dot1q:  # LAB3: la VLAN del enlace viaja tal cual (802.1Q) por br-int hacia el switch del laboratorio
+            links = [self.link_names(plan, i) + ([x['svid']], x['svid']) for i, x in enumerate(plan['networks'])]
         with self.lock('fabric'):
             self.owned_ovs('Bridge', n['bridge'], sid)
             for customer, provider, _, _ in links:
@@ -991,12 +1007,14 @@ class Agent:
                 output('ovs-vsctl', '--may-exist', 'add-port', n['bridge'], customer, '--',
                        'set', 'Interface', customer, 'type=patch', 'options:peer=' + provider, '--',
                        'set', 'Port', customer, 'vlan_mode=trunk', 'trunks=' + cvlans, 'external_ids:g5_slice=' + sid)
+                mode = (['vlan_mode=trunk', 'trunks=' + str(svid)] if dot1q else
+                        ['vlan_mode=dot1q-tunnel', 'tag=' + str(svid), 'cvlans=' + cvlans, 'other_config:qinq-ethtype=802.1ad'])
                 output('ovs-vsctl', '--may-exist', 'add-port', self.cfg['bridge'], provider, '--',
                        'set', 'Interface', provider, 'type=patch', 'options:peer=' + customer, '--',
-                       'set', 'Port', provider, 'vlan_mode=dot1q-tunnel', 'tag=' + str(svid),
-                       'cvlans=' + cvlans, 'other_config:qinq-ethtype=802.1ad', 'external_ids:g5_slice=' + sid)
+                       'set', 'Port', provider, *(mode + ['external_ids:g5_slice=' + sid]))
             output('ip', 'link', 'set', n['bridge'], 'up')
-        return {'bridge': n['bridge'], 'links': [{'svid': s, 'cvids': c} for _, _, c, s in links]}
+        return {'bridge': n['bridge'], 'transport': plan.get('transport', 'qinq'),
+                'links': [{'svid': s, 'cvids': c} for _, _, c, s in links]}
 
     def vxlan_name(self, sid, idx, peer_idx):
         return 'g5x' + sid[:8] + '%02x' % idx + '%x' % peer_idx   # 14 caracteres
@@ -1068,6 +1086,43 @@ class Agent:
                'Tope de tráfico por VM inválido')
         return ('ovs-vsctl', 'set', 'Interface', tap, 'ingress_policing_rate=%d' % rate, 'ingress_policing_burst=%d' % burst)
 
+    def filter_zone(self, tap, release=False):
+        """Zona conntrack exclusiva por TAP filtrado en este servidor (1..32767; el OVS central usa 32768+)."""
+        path = self.root / 'filter-zones.json'
+        zones = json.loads(path.read_text()) if path.exists() else {}
+        if release:
+            zone = zones.pop(tap, None)
+        else:
+            zone = zones.get(tap) or next(z for z in range(1, 32768) if z not in zones.values())
+            zones[tap] = zone
+        atomic(path, zones)
+        return zone
+
+    def tap_filter(self, sid, vm, index, tap, bridge, net):
+        """Reglas IPv4 de la VM en un bridge de dos puertos entre su TAP (1) y el bridge del slice (2).
+
+        Mismos flujos que el OVS central (traffic_rules.circuit_flows), aplicados en el servidor de la VM."""
+        fbridge, near, far = self.filter_names(tap)
+        dhcp = index == 0 and vm.get('internet', False) and bool(net.get('dhcp'))
+        zone = self.filter_zone(tap)
+        flows = circuit_flows(dict(vlan=net['svid'], zone=zone, dhcp_client=dhcp,
+                                   inbound_rules=vm['inbound_rules'], outbound_rules=vm['outbound_rules']))
+        for table, name in (('Bridge', fbridge), ('Port', near), ('Port', far)):
+            self.owned_ovs(table, name, sid)
+        output('ovs-vsctl', '--may-exist', 'add-br', fbridge, '--', 'set', 'Bridge', fbridge, 'fail_mode=secure',
+               'protocols=OpenFlow14', 'external_ids:g5_slice=' + sid)
+        output('ovs-vsctl', '--may-exist', 'add-port', fbridge, tap, '--', 'set', 'Interface', tap, 'ofport_request=1',
+               '--', 'set', 'Port', tap, 'external_ids:g5_slice=' + sid)
+        output('ovs-vsctl', '--may-exist', 'add-port', fbridge, near, '--', 'set', 'Interface', near, 'type=patch',
+               'options:peer=' + far, 'ofport_request=2', '--', 'set', 'Port', near, 'external_ids:g5_slice=' + sid)
+        output('ovs-vsctl', '--may-exist', 'add-port', bridge, far, '--', 'set', 'Interface', far, 'type=patch',
+               'options:peer=' + near, '--', 'set', 'Port', far, 'vlan_mode=access', 'tag=' + str(net['svid']),
+               'external_ids:g5_slice=' + sid)
+        ensure(output('ovs-vsctl', 'get', 'Interface', tap, 'ofport') == '1' and
+               output('ovs-vsctl', 'get', 'Interface', near, 'ofport') == '2', 'Puertos del filtro mal numerados')
+        output('ovs-ofctl', '-O', 'OpenFlow14', '--bundle', 'replace-flows', fbridge, '-', input=flows)
+        output('ip', 'link', 'set', fbridge, 'up')
+
     def vm_ensure(self, sid, vm_name, **_):
         plan = self.load(sid)
         vm = next((v for v in self.local_vms(plan) if v['name'] == vm_name), None)
@@ -1123,8 +1178,12 @@ class Agent:
                 else:
                     ensure(output('cat', '/sys/class/net/' + tap + '/ifalias') == 'g5:' + sid, 'TAP ajeno')
                 net = next(x for x in plan['networks'] if x['name'] == nic['network'])
-                output('ovs-vsctl', '--may-exist', 'add-port', bridge, tap, '--', 'set', 'Port', tap,
-                       'vlan_mode=access', 'tag=' + str(nic.get('wire_vlan', net['cvid'])), 'external_ids:g5_slice=' + sid)
+                if plan.get('transport') == 'dot1q' and 'inbound_rules' in vm:
+                    self.tap_filter(sid, vm, i, tap, bridge, net)
+                else:
+                    output('ovs-vsctl', '--may-exist', 'add-port', bridge, tap, '--', 'set', 'Port', tap,
+                           'vlan_mode=access', 'tag=' + str(nic.get('wire_vlan', self.vlan(plan, net))),
+                           'external_ids:g5_slice=' + sid)
                 output(*self.police(tap))
                 output('ip', 'link', 'set', tap, 'mtu', str(self.cfg['guest_mtu']), 'up')
                 argv += ['-netdev', 'tap,id=n%s,ifname=%s,script=no,downscript=no' % (i, tap),
@@ -1337,7 +1396,7 @@ class Agent:
                 self.owned_ovs('Port', port, sid)
                 self.ensure_veth(sid, port, 'g5l' + sid[:8] + str(idx), ns, local)
                 output('ovs-vsctl', '--may-exist', 'add-port', n['bridge'], port, '--', 'set', 'Port', port,
-                       'tag=' + str(net.get('gateway_vlan', net['cvid'])), 'vlan_mode=access', 'external_ids:g5_slice=' + sid)
+                       'tag=' + str(net.get('gateway_vlan', self.vlan(plan, net))), 'vlan_mode=access', 'external_ids:g5_slice=' + sid)
                 output('ip', 'link', 'set', port, 'mtu', str(self.cfg['guest_mtu']), 'up')
                 output('ip', '-n', ns, 'addr', 'replace', net['gateway'] + '/' + net['cidr'].split('/')[1], 'dev', local)
                 output('ip', '-n', ns, 'link', 'set', local, 'mtu', str(self.cfg['guest_mtu']), 'up')
@@ -1584,6 +1643,14 @@ class Agent:
                 tap = self.tap(plan, vm, idx)
                 self.owned_ovs('Port', tap, sid)
                 output('ovs-vsctl', '--if-exists', 'del-port', tap)
+                fbridge, _, far = self.filter_names(tap)
+                if run('ovs-vsctl', 'br-exists', fbridge, optional=True)[0] == 0:
+                    self.owned_ovs('Bridge', fbridge, sid)
+                    output('ovs-vsctl', '--if-exists', 'del-port', far, '--', '--if-exists', 'del-br', fbridge)
+                with self.lock('fabric'):
+                    zone = self.filter_zone(tap, release=True)
+                if zone:
+                    run('ovs-appctl', 'dpctl/flush-conntrack', 'zone=%d' % zone, optional=True)
                 if not run('ip', 'link', 'show', tap, optional=True)[0]:
                     ensure(output('cat', '/sys/class/net/' + tap + '/ifalias') == 'g5:' + sid, 'TAP ajeno')
                     output('ip', 'link', 'del', tap)

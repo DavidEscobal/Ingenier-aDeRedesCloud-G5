@@ -153,7 +153,8 @@ class LinuxDriver(ProviderDriver):
         return (self.cfg.get('switch') or {}).get('name')
 
     def capabilities(self):
-        return {'network': ['802.1ad-qinq'], 'images': ['qcow2'], 'console': 'novnc-token',
+        network = {'dot1q': '802.1q-vlan-por-enlace', 'vxlan': 'vxlan'}.get(self.cfg.get('transport'), '802.1ad-qinq')
+        return {'network': [network], 'images': ['qcow2'], 'console': 'novnc-token',
                 'topologies': ['ex1', 'lineal', 'anillo'], 'placement': 'worker explícito en la solicitud'}
 
     def preflight(self, spec):
@@ -221,7 +222,8 @@ class LinuxDriver(ProviderDriver):
         if self.cfg.get('central_fabric', {}).get('linux'):
             require(plan['transport'] == 'qinq' and not self.switch(),
                     'La red central requiere circuitos VLAN dedicados y excluye switch EX1/VXLAN')
-        fabric.reserve(self.cfg, db, sid, plan, 'linux')
+        if plan['transport'] != 'dot1q':  # 802.1Q (LAB3): reglas por TAP en el worker, sin circuitos centrales
+            fabric.reserve(self.cfg, db, sid, plan, 'linux')
         for link_svid in svids[1:]:
             db.execute('INSERT INTO link_svids VALUES(?,?)', (link_svid, sid))
 
@@ -244,7 +246,11 @@ class LinuxDriver(ProviderDriver):
                                   guest_port=22, external_port=port, allowed_sources=sources))
 
     def plan_transport(self, plan):
-        """QinQ (por defecto) o VXLAN entre servidores.
+        """QinQ (por defecto), 802.1Q o VXLAN entre servidores.
+
+        Con 802.1Q (modelo del LAB3) cada enlace usa su propia VLAN, tomada del pool svid_range: el TAP de la VM
+        queda en modo access con esa VLAN y el br-int del servidor la lleva como troncal al switch del laboratorio
+        (ovs1). Dos VMs del mismo enlace en un servidor se conmutan en el propio servidor.
 
         Con VXLAN el switch físico solo ve las MAC de los servidores: las de las VMs viajan dentro del túnel. Así
         una VM que hace de switch entre VMs de distintos servidores (Ex2 15b–e) ya no confunde a un switch que
@@ -252,7 +258,7 @@ class LinuxDriver(ProviderDriver):
         los slices): sin lazos y sin depender de que los workers se vean entre sí. La S-VLAN de cada enlace se usa
         como VNI."""
         transport = self.cfg.get('transport', 'qinq')
-        require(transport in ('qinq', 'vxlan'), 'transport debe ser qinq o vxlan')
+        require(transport in ('qinq', 'dot1q', 'vxlan'), 'transport debe ser qinq, dot1q o vxlan')
         plan['transport'] = transport
         if transport == 'vxlan':
             hosts = {name: w['host'] for name, w in self.cfg['workers'].items()}

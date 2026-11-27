@@ -461,6 +461,62 @@ class AgentTests(Fixture):
         self.assertTrue(any('vlan_mode=trunk trunks=100' in c for c in flattened))
         self.assertFalse(any('del-br br-int' in c for c in flattened))
 
+    def test_dot1q_transport_uses_one_plain_vlan_per_link_like_lab3(self):
+        # LAB3: TAP en modo access con la VLAN del enlace y br-int como troncal 802.1Q (sin 802.1ad).
+        self.cfg['transport'] = 'dot1q'
+        self.spec['publications'] = []
+        self.spec['networks'].append({'name': 'l2', 'cvid': 101})
+        job = self.create(); plan = self.store.get_slice(job['slice_id'])['plan']
+        self.assertEqual(plan['transport'], 'dot1q')
+        svids = [n['svid'] for n in plan['networks']]
+        self.assertEqual(len(set(svids)), len(svids))
+        agent = self.agent('worker'); agent.manifest_path(plan['id']).write_text(json.dumps(plan))
+        commands = []
+        with mock.patch.object(agent, 'fabric_add') as fabric, mock.patch.object(agent, 'owned_ovs'), \
+                mock.patch('g5.agent.output', side_effect=lambda *a, **k: commands.append(' '.join(map(str, a))) or ''):
+            result = agent.network(plan['id'])
+        self.assertEqual(result['transport'], 'dot1q')
+        self.assertEqual(fabric.call_args.kwargs['svids'], sorted(svids))
+        self.assertFalse(any('dot1q-tunnel' in c or '802.1ad' in c for c in commands))
+        for i, net in enumerate(plan['networks']):
+            customer, provider = agent.link_names(plan, i)
+            self.assertTrue(any('add-port br-int ' + provider in c and 'vlan_mode=trunk trunks=%d' % net['svid'] in c
+                                for c in commands))
+            self.assertTrue(any('add-port ' in c and customer in c and 'trunks=%d' % net['svid'] in c for c in commands))
+            self.assertEqual(agent.vlan(plan, net), net['svid'])
+
+    def test_dot1q_rules_become_a_two_port_filter_bridge_per_tap(self):
+        self.cfg['transport'] = 'dot1q'
+        self.spec['publications'] = []
+        job = self.create(); plan = self.store.get_slice(job['slice_id'])['plan']
+        vm = dict(plan['vms'][0], inbound_rules=[{'protocol': 'icmp', 'cidr': '10.100.10.0/24'}],
+                  outbound_rules=[{'protocol': 'all', 'cidr': '0.0.0.0/0'}])
+        net = next(n for n in plan['networks'] if n['name'] == vm['nics'][0]['network'])
+        agent = self.agent('worker'); tap = agent.tap(plan, vm, 0)
+        commands, flows = [], []
+
+        def fake(*args, **kw):
+            commands.append(' '.join(map(str, args)))
+            if 'input' in kw:
+                flows.append(kw['input'])
+            return ('1' if args[-2].startswith('g5t') else '2') if args[-1] == 'ofport' else ''
+        write = mock.patch('g5.agent.atomic', side_effect=lambda path, value: Path(path).write_text(json.dumps(value)))
+        with mock.patch.object(agent, 'owned_ovs'), mock.patch('g5.agent.output', side_effect=fake), write:
+            agent.tap_filter(plan['id'], vm, 0, tap, 'g5bslice', net)
+            agent.tap_filter(plan['id'], dict(vm, name='otra'), 1, 'g5t' + 'b' * 11, 'g5bslice', net)
+        fbridge, near, far = agent.filter_names(tap)
+        self.assertTrue(all(len(x) <= 15 for x in (fbridge, near, far)))
+        self.assertTrue(any('add-br ' + fbridge in c and 'fail_mode=secure' in c for c in commands))
+        self.assertTrue(any('add-port ' + fbridge + ' ' + tap in c and 'ofport_request=1' in c for c in commands))
+        self.assertTrue(any('add-port g5bslice ' + far in c and 'tag=%d' % net['svid'] in c for c in commands))
+        self.assertIn('icmp,nw_src=10.100.10.0/24', flows[0])
+        zones = json.loads((agent.root / 'filter-zones.json').read_text())
+        self.assertEqual(sorted(zones.values()), [1, 2])     # zona conntrack exclusiva por TAP
+        self.assertIn('zone=1', flows[0])
+        with write:
+            agent.filter_zone(tap, release=True)
+        self.assertEqual(list(json.loads((agent.root / 'filter-zones.json').read_text()).values()), [2])
+
     def test_diag_datapath_builds_slice_encapsulation_and_always_cleans_up(self):
         agent = self.agent('worker'); commands = []
         def fake_run(*args, **kw):
