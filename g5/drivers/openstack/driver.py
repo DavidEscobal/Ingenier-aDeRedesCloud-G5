@@ -175,8 +175,9 @@ class OpenStackDriver(ProviderDriver):
     def preflight(self, spec):
         # Antes de admitir: Keystone responde, cada imagen existe en Glance y cada tamaño tiene flavor en Nova
         # (rechazo sin efectos; antes un tamaño sin flavor fallaba a mitad del despliegue).
-        central = self.cfg.get('central_fabric', {}).get('openstack')
-        require(central or not self.cfg.get('require_central_fabric'), 'Falta el inventario de circuitos para openstack', 503)
+        central = None if self.per_link else self.cfg.get('central_fabric', {}).get('openstack')
+        require(central or self.per_link or not self.cfg.get('require_central_fabric'),
+                'Falta el inventario de circuitos para openstack', 503)
         if central:
             physnet = central.get('physnet')
             agents = self.call('GET', 'network', '/v2.0/agents?agent_type=Open%20vSwitch%20agent')['agents']
@@ -289,7 +290,8 @@ class OpenStackDriver(ProviderDriver):
     # ---- admisión -------------------------------------------------------------------------
     def reserve(self, db, sid, plan):
         # Sin llamadas de red dentro de la transacción SQLite: solo se fijan nombres estables.
-        fabric.reserve(self.cfg, db, sid, plan, 'openstack')
+        if not self.per_link:
+            fabric.reserve(self.cfg, db, sid, plan, 'openstack')
         short = sid[:8]
         name = plan['name']
         in_use = db.execute("SELECT 1 FROM slices WHERE provider='openstack' AND reserved=1 "
@@ -309,6 +311,15 @@ class OpenStackDriver(ProviderDriver):
             plan['security_group'] = 'g5-%s-internet' % short
 
     # ---- utilidades -----------------------------------------------------------------------
+    @property
+    def per_link(self):
+        """Modelo LAB3/LAB5: una red Neutron por enlace (VLAN del rango tenant), sin circuitos en OVS2.
+
+        Dos VMs del mismo enlace en un compute se conmutan en su br-int; en computes distintos
+        la VLAN de la red cruza el switch entre workers. Las reglas por VM pasan a security groups.
+        """
+        return self.os_cfg.get('network_model') == 'per_link'
+
     def call(self, method, service, path, body=None, project_id=None, headers=None):
         return self.session.request(method, service, path, body, project_id, headers)[1]
 
@@ -457,10 +468,11 @@ class OpenStackDriver(ProviderDriver):
 
         def server(vm):
             ports, inet_mtu, unaddressed = [], None, []
+            rules = self.rules_group(ctx, pid, vm) if self.per_link and 'inbound_rules' in vm else None
             if vm.get('internet'):  # primera NIC: DHCP de la red provider, ruta por defecto y acceso por la VPN
                 inet_net = external
                 inet_body = {'name': vm['inet_os_name'], 'port_security_enabled': True,
-                             'security_groups': [groups['inbound_rules' in vm]]}
+                             'security_groups': [rules or groups['inbound_rules' in vm]]}
                 if plan.get('fabric'):
                     # IPAM y DHCP siguen en la red external compartida. La reserva no se conecta a Nova.
                     lease_key = vm['name'] + '..external'
@@ -489,6 +501,11 @@ class OpenStackDriver(ProviderDriver):
             for nic in vm['nics']:
                 net_id, subnet_id = subnets[nic.get('wire_vlan', nic['network'])]
                 body = {'port': {'name': nic['os_name'], 'network_id': net_id, 'port_security_enabled': False}}
+                if rules and not vm.get('ovs_bridge'):
+                    # Las IPs de enlaces sin direccionar las pone el alumno: se filtra por regla, no por IP fija.
+                    # Una VM switch reenvía MACs ajenas y no admite el anti-spoofing de Neutron.
+                    body['port'].update(port_security_enabled=True, security_groups=[rules],
+                                        allowed_address_pairs=[{'ip_address': '0.0.0.0/0'}])
                 address = circuit_ips.get(nic.get('wire_vlan'), nic.get('ip'))
                 if address:
                     body['port']['fixed_ips'] = [{'subnet_id': subnet_id, 'ip_address': address}]
@@ -541,6 +558,41 @@ class OpenStackDriver(ProviderDriver):
             groups[filtered] = self.external_group(ctx, pid, key, group_name, sources, filtered)
         ctx.event('OS_INTERNET', '%s: %s' % (name, ', '.join(v['name'] for v in plan['vms'] if v.get('internet'))))
         return network['id'], groups
+
+    def rules_group(self, ctx, pid, vm):
+        """Security group con exactamente las reglas inbound/outbound de la VM (modelo per_link)."""
+        key = 'rules-' + vm['name']
+        name = 'g5-%s-%s' % (ctx.sid[:8], key)
+        group = self.ensure(ctx, 'security_group', key,
+                            lambda: self.find('network', '/v2.0/security-groups', 'security_groups', pid,
+                                              name=name, project_id=pid),
+                            lambda: self.call('POST', 'network', '/v2.0/security-groups', {'security_group': {
+                                'name': name, 'description': 'G5 reglas de ' + vm['name']}}, pid)['security_group'])
+        wanted = {}
+        for direction, field in (('ingress', 'inbound_rules'), ('egress', 'outbound_rules')):
+            for r in vm[field]:
+                protocol = None if r['protocol'] == 'all' else r['protocol']
+                wanted[(direction, 'IPv4', protocol, r.get('port_min'), r.get('port_max'), r['cidr'])] = r
+        rules = self.call('GET', 'network', '/v2.0/security-group-rules?security_group_id=' + group['id'],
+                          project_id=pid)['security_group_rules']
+        present = set()
+        for r in rules:
+            prefix = r.get('remote_ip_prefix') or ('0.0.0.0/0' if r.get('ethertype') == 'IPv4' else '::/0')
+            k = (r.get('direction'), r.get('ethertype'), r.get('protocol'), r.get('port_range_min'),
+                 r.get('port_range_max'), prefix)
+            if k in wanted and not r.get('remote_group_id'):
+                present.add(k)
+            else:  # p. ej. las reglas egress por defecto que Neutron agrega al grupo
+                self.call('DELETE', 'network', '/v2.0/security-group-rules/' + r['id'], project_id=pid)
+        for (direction, ethertype, protocol, low, high, cidr) in sorted(set(wanted) - present, key=str):
+            rule = {'security_group_id': group['id'], 'direction': direction, 'ethertype': ethertype,
+                    'remote_ip_prefix': cidr}
+            if protocol:
+                rule['protocol'] = protocol
+            if low is not None:
+                rule.update(port_range_min=low, port_range_max=high)
+            self.call('POST', 'network', '/v2.0/security-group-rules', {'security_group_rule': rule}, pid)
+        return group['id']
 
     def external_group(self, ctx, pid, key, group_name, sources, filtered):
         group = self.ensure(ctx, 'security_group', key,

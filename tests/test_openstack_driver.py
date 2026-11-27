@@ -195,6 +195,41 @@ class OpenStackDriverTests(OpenStackFixture):
             with self.assertRaises(Fault):
                 validate(dict(LINEAL, guest=bad), self.cfg)
 
+    def test_per_link_model_ignores_circuits_and_maps_rules_to_security_groups(self):
+        # Modelo LAB3/LAB5: aunque exista el inventario de OVS2, una red Neutron por enlace y reglas en security groups.
+        self.cfg['central_fabric'] = {'openstack': {
+            'name': 'ovs2', 'role': 'switch', 'physnet': 'physnet1', 'segment_range': [501, 510],
+            'circuits': [dict(host='worker1', uplink='t', port='p%d' % v, vlan=v) for v in range(701, 706)]}}
+        self.cfg['openstack']['network_model'] = 'per_link'
+        spec = copy.deepcopy(LINEAL)
+        for vm in spec['vms']:
+            vm['host'] = 'worker1'
+        for vm in spec['vms']:
+            vm.update(inbound_rules=[dict(protocol='icmp', cidr='10.100.10.0/24')],
+                      outbound_rules=[dict(protocol='all', cidr='0.0.0.0/0')])
+        spec = validate(spec, self.cfg)
+        self.driver.preflight(spec)
+        row = self.run_job(self.store.create('profesor', 'os-perlink-01', spec))
+        self.assertEqual(row['status'], 'READY', self.store.rows('SELECT * FROM events'))
+        self.assertNotIn('fabric', row['plan'])
+        self.assertFalse(self.store.rows('SELECT * FROM fabric_leases'))
+        self.assertFalse([a for _, a, _ in self.app.backend.calls if a.startswith('circuit_')])
+        self.assertEqual(sorted(n['name'].rsplit('-', 1)[-1] for n in self.cloud.networks.values()), ['link1', 'link2'])
+        servers = {s['name'].rsplit('-', 1)[-1]: s for s in self.cloud.servers.values()}
+        groups = {g['name'].rsplit('-', 1)[-1]: g['id'] for g in self.cloud.security_groups.values()}
+        self.assertEqual(set(groups), {'vm1', 'vm2', 'vm3'})
+        for name in ('vm1', 'vm2', 'vm3'):
+            for port in [self.cloud.ports[p] for p in servers[name]['ports']]:
+                self.assertEqual((port['port_security_enabled'], port['security_groups']), (True, [groups[name]]))
+                self.assertEqual(port['allowed_address_pairs'], [{'ip_address': '0.0.0.0/0'}])
+        rules = {(r['direction'], r.get('protocol'), r['remote_ip_prefix'])
+                 for r in self.cloud.security_group_rules.values() if r['security_group_id'] == groups['vm1']}
+        self.assertEqual(rules, {('ingress', 'icmp', '10.100.10.0/24'), ('egress', None, '0.0.0.0/0')})
+        self.store.mutate(row['id'], 'profesor', True, 'os-perlink-del', 'delete')
+        self.app.engine.process_one()
+        self.assertEqual(self.store.get_slice(row['id'])['status'], 'DELETED')
+        self.assertEqual((self.cloud.networks, self.cloud.security_groups), ({}, {}))
+
     def test_internet_vm_gets_external_provider_port_with_slice_security_group(self):
         # R5: salida y acceso por la red provider external (10.60.10.0/24), sin routers; solo SSH e ICMP de entrada.
         spec = copy.deepcopy(LINEAL)
