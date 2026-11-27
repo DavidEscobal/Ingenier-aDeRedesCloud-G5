@@ -367,7 +367,7 @@ class Agent:
                 external = output('ip', '-o', '-4', 'addr', 'show', 'dev', self.cfg['external_interface']).split()
                 if not any(x.split('/')[0] == self.cfg['external_ip'] for x in external):
                     problems.append('external_ip no está asignada a external_interface')
-            if output('ovs-vsctl', 'get-controller', bridge, optional=True):
+            if self.cfg['role'] != 'compute' and output('ovs-vsctl', 'get-controller', bridge, optional=True):  # Neutron controla br-vlan
                 problems.append('Bridge de transporte con controlador externo')
             for iface in self.cfg['data_ports']:
                 rc, _ = run('ip', 'link', 'show', 'dev', iface, optional=True)
@@ -796,6 +796,55 @@ class Agent:
                         trunks.append(s)
             atomic(path, record)
         return record
+
+    def scope_port(self, key):
+        """Puerto físico de un ámbito: en el OVS central, el uplink del servidor `key`; en un servidor, su NIC de datos."""
+        if self.cfg['role'] == 'switch':
+            ports = {s['uplink'] for s in self.cfg.get('circuits', []) if s['host'] == key}
+            ensure(len(ports) == 1, 'Servidor sin uplink en el switch: ' + str(key))
+            return ports.pop()
+        ensure(key == 'uplink' and len(self.cfg['data_ports']) == 1, 'Ámbito de VLAN inválido')
+        return self.cfg['data_ports'][0]
+
+    def vlan_scope(self, sid, blocked, **_):
+        """Limita los broadcasts de cada enlace a los servidores que lo usan (EX2-R5-I-06).
+
+        `blocked` = {servidor o 'uplink': [VLAN]}: VLAN que ese puerto deja de transportar mientras exista el slice.
+        Un puerto troncal sin lista (todas las VLAN) se convierte primero en la lista explícita 0-4095. Solo se
+        registran y luego se devuelven las VLAN que este slice quitó."""
+        ident(sid, r'[0-9a-f]{32}')
+        ensure(isinstance(blocked, dict) and len(blocked) <= 64, 'Ámbitos inválidos')
+        ensure(not (self.root / 'tombstones' / (sid + '.json')).exists(), 'Slice retirado')
+        path = self.root / 'switch' / ('scope-' + sid + '.json')
+        with self.lock('fabric'):
+            record = json.loads(path.read_text()) if path.exists() else {'removed': []}
+            for key, vlans in sorted(blocked.items()):
+                port = self.scope_port(key)
+                vlans = sorted({tag(v) for v in vlans})
+                mode, tags, trunks = port_vlans()[port]
+                ensure(mode == 'trunk' and not tags, 'El puerto ' + port + ' no es una troncal')
+                if not trunks:
+                    output('ovs-vsctl', 'set', 'Port', port, 'trunks=' + ','.join(str(v) for v in range(4096)))
+                    trunks = set(range(4096))
+                for v in vlans:
+                    if v in trunks and [port, v] not in record['removed']:
+                        record['removed'].append([port, v])
+                        atomic(path, record)  # registrar antes del efecto
+                        output('ovs-vsctl', 'remove', 'Port', port, 'trunks', str(v))
+            atomic(path, record)
+        return {'scoped': len(record['removed'])}
+
+    def vlan_unscope(self, sid, **_):
+        ident(sid, r'[0-9a-f]{32}')
+        path = self.root / 'switch' / ('scope-' + sid + '.json')
+        restored = 0
+        with self.lock('fabric'):
+            if path.exists():
+                for port, v in json.loads(path.read_text())['removed']:
+                    output('ovs-vsctl', 'add', 'Port', port, 'trunks', str(tag(v)))
+                    restored += 1
+                path.unlink()
+        return {'restored': restored}
 
     def fabric_delete(self, sid, **_):
         ident(sid, r'[0-9a-f]{32}')
@@ -1703,7 +1752,7 @@ def main():
     request = json.loads(line.decode())
     action = request.pop('action')
     actions = ('doctor', 'bootstrap', 'prepare', 'image_status', 'image_receive', 'cache_gc',
-               'circuit_plan', 'circuit_connect', 'circuit_connect_filtered', 'circuit_disconnect', 'restore_filters', 'fabric_add', 'fabric_delete', 'network', 'gateway', 'gateway_data', 'vm_ensure', 'vm_stop', 'guest_setup', 'guest_probe', 'inventory', 'qinq_capture', 'inspect', 'delete',
+               'circuit_plan', 'circuit_connect', 'circuit_connect_filtered', 'circuit_disconnect', 'restore_filters', 'vlan_scope', 'vlan_unscope', 'fabric_add', 'fabric_delete', 'network', 'gateway', 'gateway_data', 'vm_ensure', 'vm_stop', 'guest_setup', 'guest_probe', 'inventory', 'qinq_capture', 'inspect', 'delete',
                'diag_datapath', 'diag_capture', 'diag_ovs', 'diag_console', 'metrics')
     ensure(action in actions, 'Acción no admitida')
     if action == 'image_receive':

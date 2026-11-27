@@ -320,6 +320,43 @@ class OpenStackDriver(ProviderDriver):
         """
         return self.os_cfg.get('network_model') == 'per_link'
 
+    def scope_nodes(self):
+        switch = (self.cfg.get('central_fabric', {}).get('openstack') or {}).get('name')
+        require(switch, 'Falta el switch central de OpenStack para limitar broadcasts', 503)
+        return switch, sorted(self.os_cfg.get('computes', {}))
+
+    def scope(self, ctx, plan, placed, subnets):
+        """EX2-R5-I-06: la VLAN de cada enlace solo llega a los computes que tienen VMs en él.
+
+        En un compute, la VLAN de un enlace sin VMs en otros computes no sale por su uplink. En el switch central,
+        el puerto de cada compute solo transporta las VLAN de enlaces que ese compute comparte con otro. Así el
+        broadcast de un enlace no cruza enlaces físicos que no lo necesitan (y no confunde su aprendizaje de MAC)."""
+        switch, computes = self.scope_nodes()
+        hosts = {}
+        for vm in plan['vms']:
+            for nic in vm['nics']:
+                hosts.setdefault(nic['network'], set()).add(placed[vm['name']])
+        segment = {}
+        for name in hosts:
+            net = self.call('GET', 'network', '/v2.0/networks/' + subnets[name][0])['network']
+            require(net.get('provider:network_type') == 'vlan' and net.get('provider:segmentation_id'),
+                    'Neutron no informó la VLAN del enlace ' + name, 503)
+            segment[name] = net['provider:segmentation_id']
+        require(set().union(*hosts.values()) <= set(computes), 'Hay VMs en computes sin agente G5', 503)
+        on_switch = {c: sorted(segment[n] for n, hs in hosts.items() if c not in hs or len(hs) == 1) for c in computes}
+        on_compute = {c: sorted(segment[n] for n, hs in hosts.items() if hs == {c}) for c in computes}
+        self.backend.call(switch, 'vlan_scope', sid=ctx.sid, blocked=on_switch)
+        for c in computes:
+            if on_compute[c]:
+                self.backend.call(c, 'vlan_scope', sid=ctx.sid, blocked={'uplink': on_compute[c]})
+        ctx.event('OS_SCOPE', '; '.join('%s: %s' % (n, '+'.join(sorted(hs))) for n, hs in sorted(hosts.items())))
+
+    def unscope(self, plan):
+        if self.per_link and self.os_cfg.get('broadcast_scope'):
+            switch, computes = self.scope_nodes()
+            for node in [switch] + computes:
+                self.backend.call(node, 'vlan_unscope', sid=plan['id'])
+
     def call(self, method, service, path, body=None, project_id=None, headers=None):
         return self.session.request(method, service, path, body, project_id, headers)[1]
 
@@ -543,6 +580,8 @@ class OpenStackDriver(ProviderDriver):
         self.parallel([lambda vm=vm: server(vm) for vm in plan['vms']])
         detail = ', '.join('%s@%s' % (k, placed[k]) for k in sorted(placed))
         ctx.event('OS_PLACED', detail)
+        if self.per_link and self.os_cfg.get('broadcast_scope'):
+            self.scope(ctx, plan, placed, subnets)
         return 'Instancias ACTIVE en Nova: ' + detail
 
     def external_access(self, ctx, plan, pid):
@@ -637,6 +676,7 @@ class OpenStackDriver(ProviderDriver):
             pid = found['id'] if found and self.owns_project(plan, found) else None
         if not pid:
             fabric.disconnect(self.backend, plan)
+            self.unscope(plan)
             for key, row in journal.items():
                 ctx.store.resource_set(ctx.sid, key[0], key[1], 'DELETED')
             return
@@ -662,6 +702,7 @@ class OpenStackDriver(ProviderDriver):
         for kind in DELETE_ORDER:
             if kind == 'network':
                 fabric.disconnect(self.backend, plan)
+                self.unscope(plan)
             rows = [r for (k, _), r in journal.items() if k == kind and r['status'] != 'DELETED']
             if kind == 'project' and not rows:
                 rows = [{'kind': 'project', 'name': plan['project_name'], 'external_id': pid}]

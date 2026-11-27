@@ -485,6 +485,33 @@ class AgentTests(Fixture):
             self.assertTrue(any('add-port ' in c and customer in c and 'trunks=%d' % net['svid'] in c for c in commands))
             self.assertEqual(agent.vlan(plan, net), net['svid'])
 
+    def test_vlan_scope_removes_and_restores_only_its_vlans(self):
+        agent = self.agent('worker'); sid = 'c' * 32
+        agent.cfg['data_ports'] = ['ens3']
+        trunks = set()
+        commands = []
+
+        def fake(*args, **kw):
+            commands.append(' '.join(map(str, args)))
+            if args[:3] == ('ovs-vsctl', 'set', 'Port'):
+                trunks.update(range(4096))
+            elif args[:3] == ('ovs-vsctl', 'remove', 'Port'):
+                trunks.discard(int(args[-1]))
+            elif args[:3] == ('ovs-vsctl', 'add', 'Port'):
+                trunks.add(int(args[-1]))
+            return ''
+        write = mock.patch('g5.agent.atomic', side_effect=lambda path, value: Path(path).write_text(json.dumps(value)))
+        ports = lambda: {'ens3': ('trunk', set(), set(trunks))}
+        with mock.patch('g5.agent.output', side_effect=fake), mock.patch('g5.agent.port_vlans', side_effect=ports), write:
+            agent.vlan_scope(sid, {'uplink': [150, 151]})
+            self.assertEqual(set(range(4096)) - trunks, {150, 151})   # troncal sin lista → explícita sin 150/151
+            agent.vlan_scope(sid, {'uplink': [150]})                  # repetir no duplica
+            self.assertEqual(agent.vlan_unscope(sid), {'restored': 2})
+        self.assertEqual(trunks, set(range(4096)))
+        self.assertEqual(sum('remove Port ens3 trunks' in c for c in commands), 2)
+        with self.assertRaises(AgentError):
+            agent.vlan_scope(sid, {'worker9': [150]})                  # un servidor solo limita su propio uplink
+
     def test_dot1q_rules_become_a_two_port_filter_bridge_per_tap(self):
         self.cfg['transport'] = 'dot1q'
         self.spec['publications'] = []

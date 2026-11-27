@@ -217,6 +217,9 @@ class FakeCloud:
             return 200, {key: self.match(list(table.values()), query, ('name', 'project_id', 'network_id', 'security_group_id'))}
         if method == 'POST':
             item = dict(body[kind], id=self.new(kind[:3]), project_id=project, status='ACTIVE')
+            if kind == 'network' and 'provider:network_type' not in item:   # VLAN de tenant (ML2 vlan, LAB5)
+                item.update({'provider:network_type': 'vlan', 'provider:physical_network': 'physnet1',
+                             'provider:segmentation_id': 11 + len(self.networks)})
             if kind == 'security_group_rule' and item['security_group_id'] not in self.security_groups:
                 return 404, {'NeutronError': {'message': 'grupo inexistente'}}
             if kind == 'port' and item.get('security_groups') and any(g not in self.security_groups for g in item['security_groups']):
@@ -239,6 +242,8 @@ class FakeCloud:
                 item.setdefault('mac_address', 'fa:16:3e:00:%02x:%02x' % divmod(len(self.ports) + 1, 256))
             table[item['id']] = item
             return 201, {kind: item}
+        if method == 'GET' and len(rest) == 2:
+            return (200, {kind: table[rest[1]]}) if rest[1] in table else (404, {'NeutronError': {'message': 'no existe'}})
         if method == 'DELETE':
             rid = rest[1]
             if rid not in table:

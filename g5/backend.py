@@ -12,6 +12,13 @@ class RemoteError(Exception):
     pass
 
 
+def add_computes(nodes, config):
+    """Computes de OpenStack con agente G5 (solo limitan las VLAN de su uplink; Neutron sigue administrándolos)."""
+    for name, node in config.get('openstack', {}).get('computes', {}).items():
+        require(name not in nodes, 'Nombre de compute duplicado: ' + name)
+        nodes[name] = dict(node, name=name, role='compute')
+
+
 class SSHBackend:
     simulated = False
 
@@ -24,6 +31,7 @@ class SSHBackend:
         for switch in config.get('central_fabric', {}).values():
             require(switch['name'] not in self.nodes, 'Nombre de switch central duplicado')
             self.nodes[switch['name']] = switch
+        add_computes(self.nodes, config)
 
     def ssh(self, node):
         cfg = self.nodes[node]
@@ -115,6 +123,7 @@ class MemoryBackend:
         for switch in config.get('central_fabric', {}).values():
             require(switch['name'] not in self.nodes, 'Nombre de switch central duplicado')
             self.nodes[switch['name']] = switch
+        add_computes(self.nodes, config)
         self.resources = {}
         self.images = set()
         self.calls = []

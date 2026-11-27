@@ -195,6 +195,27 @@ class OpenStackDriverTests(OpenStackFixture):
             with self.assertRaises(Fault):
                 validate(dict(LINEAL, guest=bad), self.cfg)
 
+    def test_per_link_limits_each_link_vlan_to_the_computes_that_use_it(self):
+        # EX2-R5-I-06 (topología B): link1 solo vive en worker1 → su VLAN no sale de worker1 ni llega a otros puertos.
+        self.cfg['central_fabric'] = {'openstack': {'name': 'ovs2', 'role': 'switch', 'segment_range': [501, 510],
+                                                    'circuits': []}}
+        self.cfg['openstack'].update(network_model='per_link', broadcast_scope=True,
+                                     computes={'worker1': {'host': '10.0.0.1'}, 'worker2': {'host': '10.0.0.2'}})
+        spec = copy.deepcopy(LINEAL)
+        for vm, host in zip(spec['vms'], ('worker1', 'worker1', 'worker2')):
+            vm['host'] = host
+        row = self.run_job(self.store.create('profesor', 'os-scope-01', validate(spec, self.cfg)))
+        self.assertEqual(row['status'], 'READY', self.store.rows('SELECT * FROM events'))
+        seg = {n['name'].rsplit('-', 1)[-1]: n['provider:segmentation_id'] for n in self.cloud.networks.values()}
+        calls = [(node, params) for node, action, params in self.app.backend.calls if action == 'vlan_scope']
+        self.assertEqual(calls, [('ovs2', {'sid': row['id'], 'blocked': {'worker1': [seg['link1']], 'worker2': [seg['link1']]}}),
+                                 ('worker1', {'sid': row['id'], 'blocked': {'uplink': [seg['link1']]}})])
+        self.store.mutate(row['id'], 'profesor', True, 'os-scope-del', 'delete')
+        self.app.engine.process_one()
+        self.assertEqual(self.store.get_slice(row['id'])['status'], 'DELETED')
+        undone = sorted(node for node, action, _ in self.app.backend.calls if action == 'vlan_unscope')
+        self.assertEqual(undone, ['ovs2', 'worker1', 'worker2'])
+
     def test_per_link_model_ignores_circuits_and_maps_rules_to_security_groups(self):
         # Modelo LAB3/LAB5: aunque exista el inventario de OVS2, una red Neutron por enlace y reglas en security groups.
         self.cfg['central_fabric'] = {'openstack': {
