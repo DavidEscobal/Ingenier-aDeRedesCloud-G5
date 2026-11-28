@@ -5,6 +5,21 @@ import { Api } from '../api.js'
 import { TrafficRules } from '../TrafficRules.jsx'
 
 const NAME = /^[a-z][a-z0-9-]{0,31}$/
+const CIDR = /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/
+
+// Errores que el platform-manager rechazaría: se muestran antes de enviar, junto al botón.
+function problems(spec) {
+  const out = []
+  for (const vm of spec.vms) {
+    if (vm.nics.length === 0) out.push(`${vm.name} quedó sin enlaces: conéctala o quítala.`)
+    for (const [field, label] of [['inbound_rules', 'entrada'], ['outbound_rules', 'salida']]) {
+      (vm[field] || []).forEach((r, i) => {
+        if (!CIDR.test((r.cidr || '').trim())) out.push(`Regla de ${label} ${i + 1} de ${vm.name}: falta o es inválido el ${label === 'entrada' ? 'origen' : 'destino'} (CIDR, p. ej. 10.100.10.0/24).`)
+      })
+    }
+  }
+  return out
+}
 const clone = (value) => JSON.parse(JSON.stringify(value))
 const members = (spec, net) => spec.vms.filter((vm) => vm.nics.some((nic) => nic.network === net)).map((vm) => vm.name)
 
@@ -64,6 +79,8 @@ export default function EditSlice({ slice, onSaved, onClose }) {
   }, [])
 
   const pending = changes(original, spec)
+  const invalid = problems(spec)
+  const closed = spec.vms.filter((v) => !original.vms.some((o) => o.name === v.name) && (v.inbound_rules || []).length === 0)
   const names = spec.vms.map((v) => v.name)
 
   function removeVm(name) {
@@ -102,7 +119,12 @@ export default function EditSlice({ slice, onSaved, onClose }) {
     setBusy(true)
     setError('')
     try {
-      await Api.updateSlice(slice.id, spec)
+      const clean = { ...spec, vms: spec.vms.map((v) => ({
+        ...v,
+        ...(v.inbound_rules ? { inbound_rules: v.inbound_rules.map((r) => ({ ...r, cidr: r.cidr.trim() })) } : {}),
+        ...(v.outbound_rules ? { outbound_rules: v.outbound_rules.map((r) => ({ ...r, cidr: r.cidr.trim() })) } : {}),
+      })) }
+      await Api.updateSlice(slice.id, clean)
       onSaved()
     } catch (err) {
       setError(err.message)
@@ -175,6 +197,7 @@ export default function EditSlice({ slice, onSaved, onClose }) {
             <label>Conectar a<select value={vm.connect} onChange={(e) => setVm({ ...vm, connect: e.target.value })}>
               <option value="">—</option>{names.map((n) => <option key={n}>{n}</option>)}</select></label>
           </div>
+          <p className="hint">Reglas de la VM nueva (las de una VM existente se cambian con su botón «Reglas»):</p>
           <TrafficRules direction="inbound" rules={vm.inbound} onChange={(r) => setVm({ ...vm, inbound: r })} />
           <TrafficRules direction="outbound" rules={vm.outbound} onChange={(r) => setVm({ ...vm, outbound: r })} />
           <button type="button" onClick={addVm}>Agregar VM</button>
@@ -183,9 +206,14 @@ export default function EditSlice({ slice, onSaved, onClose }) {
 
       <h3>Cambios</h3>
       {pending.length === 0 ? <p className="muted">Sin cambios todavía.</p> : <ul>{pending.map((c) => <li key={c}>{c}</li>)}</ul>}
+      {closed.map((v) => (
+        <p key={v.name} className="notice">{v.name} no tiene reglas de entrada: bloqueará todo lo entrante, incluido el ping. Agrega una regla ICMP si la vas a probar con ping.</p>
+      ))}
+      {invalid.length > 0 && <ul className="error">{invalid.map((m) => <li key={m}>{m}</li>)}</ul>}
+      {error && <p className="error" role="alert">No se aplicó la edición: {error}</p>}
       <div className="dialog-actions">
         <button className="ghost" type="button" onClick={onClose} disabled={busy}>Cancelar</button>
-        <button type="button" onClick={apply} disabled={busy || pending.length === 0}>{busy ? 'Enviando…' : 'Aplicar cambios'}</button>
+        <button type="button" onClick={apply} disabled={busy || pending.length === 0 || invalid.length > 0}>{busy ? 'Enviando…' : 'Aplicar cambios'}</button>
       </div>
     </section>
   )
