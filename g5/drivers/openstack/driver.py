@@ -17,6 +17,7 @@ import re
 import ipaddress
 import time
 import urllib.parse
+import uuid
 from ...guest import is_ubuntu, user_data, validate_access
 from ...model import Fault, require, integer, slug, display_name, fields
 from ..base import ProviderDriver
@@ -340,8 +341,12 @@ class OpenStackDriver(ProviderDriver):
             used.add(slot['vlan'])
             db.execute('INSERT INTO fabric_leases VALUES(?,?,?)', (switch, slot['vlan'], sid))
             vm['external_vlan'] = slot['vlan']
-            key = '%s/%s/%d' % (sid, vm['name'], slot['vlan'])
-            vm['inet_circuit'] = {'id': hashlib.sha256(key.encode()).hexdigest()[:32],
+            # ovs2 deja una lápida al liberar un circuito: cada conexión nueva necesita un id nuevo.
+            previous = old.get('inet_circuit') or {}
+            connected = db.execute("SELECT 1 FROM resources WHERE slice_id=? AND kind='circuit' AND name=? "
+                                   "AND external_id=? AND status='CREATED'", (sid, vm['name'], previous.get('id'))).fetchone()
+            same = keep == slot['vlan'] and previous.get('attachment', {}).get('vlan') == slot['vlan'] and connected
+            vm['inet_circuit'] = {'id': previous['id'] if same else uuid.uuid4().hex,
                                   'attachment': dict(host=vm['host'], port=slot['port'], vlan=slot['vlan'],
                                                      segment=external)}
         plan['fabric_physnet'] = cfg['physnet']
@@ -474,6 +479,21 @@ class OpenStackDriver(ProviderDriver):
                    and r['name'] not in keys[r['kind']]]
         servers = {r['name']: r['external_id'] for r in ctx.store.resources(ctx.sid)
                    if r['kind'] == 'server' and r['status'] != 'DELETED'}
+        project = next((r['external_id'] for r in ctx.store.resources(ctx.sid) if r['kind'] == 'project'), None)
+        mine = 'g5-%s-' % ctx.sid[:8]
+
+        def stray_ports(**query):
+            # Puertos del slice fuera del diario (p. ej. una NIC de Internet reemplazada): se borran con su VM o grupo.
+            found = self.call('GET', 'network', '/v2.0/ports?' + urllib.parse.urlencode(query))['ports']
+            return [x for x in found if x.get('name', '').startswith(mine)]
+
+        def drop(port_ids):
+            for port_id in port_ids:
+                try:
+                    self.call('DELETE', 'network', '/v2.0/ports/' + port_id)
+                except OpenStackError as exc:
+                    if exc.status != 404:
+                        raise
         paths = {'server': ('compute', '/servers/'), 'port': ('network', '/v2.0/ports/'),
                  'security_group': ('network', '/v2.0/security-groups/'),
                  'subnet': ('network', '/v2.0/subnets/'), 'network': ('network', '/v2.0/networks/')}
@@ -490,13 +510,19 @@ class OpenStackDriver(ProviderDriver):
                                 raise
                 if rid:
                     service, path = paths[kind]
+                    attached = [x['id'] for x in stray_ports(device_id=rid)] if kind == 'server' else []
                     try:
                         self.call('DELETE', service, path + rid)
                     except OpenStackError as exc:
-                        if exc.status != 404:
+                        if exc.status == 409 and kind == 'security_group' and project:
+                            drop([x['id'] for x in stray_ports(project_id=project)
+                                  if rid in (x.get('security_groups') or []) and not x.get('device_id')])
+                            self.call('DELETE', service, path + rid)
+                        elif exc.status != 404:
                             raise
                     if kind == 'server':
                         self.wait_gone(ctx, rid)
+                        drop(attached)
                 ctx.store.resource_set(ctx.sid, kind, row['name'], 'DELETED')
                 ctx.event('OS_DELETED', '%s %s' % (kind, row['name']))
 

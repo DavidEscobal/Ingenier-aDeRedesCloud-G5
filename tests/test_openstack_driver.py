@@ -283,6 +283,46 @@ class OpenStackDriverTests(OpenStackFixture):
         self.assertFalse(self.store.rows('SELECT * FROM fabric_leases'))
         self.assertFalse(self.cloud.servers)
 
+    def test_edit_removes_and_readds_internet_vm_with_a_fresh_circuit_and_no_stray_ports(self):
+        # Caso real del 28/11: quitar d (con un puerto de Internet viejo fuera del diario) y volver a agregarla.
+        self.cfg['central_fabric'] = {'openstack': {
+            'name': 'ovs2', 'role': 'switch', 'segment_range': [2000, 2099], 'physnet': 'physnet1',
+            'external_tag': 2100, 'external_port': 'g5ext',
+            'external_circuit': {'host': 'headnode', 'uplink': 'aa', 'vlan': 902, 'port': 'g5ext'},
+            'circuits': [dict(host='worker1', uplink='u1', port='p%d' % v, vlan=v) for v in (700, 701)]}}
+        self.cfg['openstack'].update(network_model='per_link', broadcast_scope=True,
+                                     computes={'worker1': {'host': '10.0.0.1'}})
+        self.cloud.add_external()
+        rules = dict(inbound_rules=[dict(protocol='icmp', cidr='0.0.0.0/0')],
+                     outbound_rules=[dict(protocol='all', cidr='0.0.0.0/0')])
+        base = {'name': 'inet-edit', 'provider': 'openstack', 'networks': [{'name': 'l1', 'cidr': '192.168.11.0/28'}],
+                'vms': [dict(name='a', image='cirros', vcpus=1, memory_mb=512, disk_gb=1, host='worker1',
+                             nics=[{'network': 'l1'}], **rules),
+                        dict(name='d', image='cirros', vcpus=1, memory_mb=512, disk_gb=1, host='worker1',
+                             internet=True, nics=[{'network': 'l1'}], **rules)]}
+        row = self.run_job(self.store.create('profesor', 'os-inet-0001', validate(base, self.cfg)))
+        self.assertEqual(row['status'], 'READY', self.store.rows('SELECT * FROM events'))
+        first = row['plan']['vms'][1]['inet_circuit']['id']
+        d = next(s for s in self.cloud.servers.values() if s['name'].endswith('-d'))
+        group = next(g['id'] for g in self.cloud.security_groups.values() if g['name'].endswith('rules-d'))
+        stray = self.cloud.new("por")   # NIC de Internet de un cableado anterior, ya fuera del diario
+        self.cloud.ports[stray] = dict(id=stray, name='g5-%s-d-inet' % row['id'][:8], network_id='net-ext',
+                                       project_id=d['project_id'], device_id=d['id'], security_groups=[group],
+                                       fixed_ips=[], status='ACTIVE')
+        alone = dict(base, vms=base['vms'][:1])
+        self.store.update(row['id'], 'profesor', False, 'os-inet-0002', validate(alone, self.cfg))
+        self.app.engine.process_one()
+        self.assertEqual(self.store.get_slice(row['id'])['status'], 'READY', self.store.rows('SELECT * FROM events'))
+        self.assertNotIn(stray, self.cloud.ports)
+        self.store.update(row['id'], 'profesor', False, 'os-inet-0003', validate(base, self.cfg))
+        self.app.engine.process_one()
+        row = self.store.get_slice(row['id'])
+        self.assertEqual(row['status'], 'READY', self.store.rows('SELECT * FROM events'))
+        again = row['plan']['vms'][1]['inet_circuit']['id']
+        self.assertNotEqual(first, again)              # ovs2 deja lápida al liberar: un id nuevo por conexión
+        calls = [(a, p['sid']) for _, a, p in self.app.backend.calls if a.startswith('circuit_')]
+        self.assertEqual(calls, [('circuit_connect', first), ('circuit_disconnect', first), ('circuit_connect', again)])
+
     def test_per_link_aliases_remote_neighbor_macs_on_the_switch_vm_compute(self):
         # Caso D: vm1 y vm3 en worker1, la VM switch vm2 sola en worker2.
         self.cfg['central_fabric'] = {'openstack': {'name': 'ovs2', 'role': 'switch', 'segment_range': [501, 510],

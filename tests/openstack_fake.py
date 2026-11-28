@@ -214,7 +214,7 @@ class FakeCloud:
         kind = rest[0][:-1].replace('-', '_')
         if method == 'GET' and len(rest) == 1:
             key = rest[0].replace('-', '_')
-            return 200, {key: self.match(list(table.values()), query, ('name', 'project_id', 'network_id', 'security_group_id'))}
+            return 200, {key: self.match(list(table.values()), query, ('name', 'project_id', 'network_id', 'security_group_id', 'device_id'))}
         if method == 'POST':
             item = dict(body[kind], id=self.new(kind[:3]), project_id=project, status='ACTIVE')
             if kind == 'network' and 'provider:network_type' not in item:   # VLAN de tenant (ML2 vlan, LAB5)
