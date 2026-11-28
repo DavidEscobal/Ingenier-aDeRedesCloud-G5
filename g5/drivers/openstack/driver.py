@@ -12,6 +12,7 @@ anteriores mantienen su grupo de entrada SSH/ICMP.
 import concurrent.futures
 import copy
 import hashlib
+import json
 import re
 import ipaddress
 import time
@@ -292,6 +293,8 @@ class OpenStackDriver(ProviderDriver):
         # Sin llamadas de red dentro de la transacción SQLite: solo se fijan nombres estables.
         if not self.per_link:
             fabric.reserve(self.cfg, db, sid, plan, 'openstack')
+        elif any(vm.get('internet') for vm in plan['vms']):
+            self.reserve_internet(db, sid, plan)
         short = sid[:8]
         name = plan['name']
         in_use = db.execute("SELECT 1 FROM slices WHERE provider='openstack' AND reserved=1 AND id<>? "
@@ -309,6 +312,61 @@ class OpenStackDriver(ProviderDriver):
                 vm['inet_os_name'] = 'g5-%s-%s-%s' % (short, vm['name'], EXTERNAL_NIC)
         if any(vm.get('internet') for vm in plan['vms']):
             plan['security_group'] = 'g5-%s-internet' % short
+
+    def reserve_internet(self, db, sid, plan):
+        """Modelo per_link: la NIC de Internet de cada VM usa un circuito de ovs2 hacia el puerto g5ext (VLAN 902 al
+        headnode), donde están la red external y su DHCP. La red flat directa ya no llega al headnode.
+
+        Cada VM tiene su propio registro de circuito en ovs2 (id derivado del slice, la VM y el circuito): una edición
+        conecta o libera solo el de la VM agregada o quitada. Una VM que ya tenía Internet conserva su circuito."""
+        cfg = (self.cfg.get('central_fabric') or {}).get('openstack') or {}
+        external = cfg.get('external_tag')
+        require(cfg.get('name') and external and cfg.get('external_circuit') and cfg.get('physnet') and cfg.get('circuits'),
+                'Internet en el modelo per_link requiere el circuito externo de ovs2 (g5ext)', 503)
+        switch = cfg['name']
+        row = db.execute('SELECT plan FROM slices WHERE id=?', (sid,)).fetchone()
+        before = {vm['name']: vm for vm in json.loads(row[0])['vms']} if row else {}
+        db.execute('DELETE FROM fabric_leases WHERE slice_id=?', (sid,))
+        used = {r[0] for r in db.execute('SELECT tag FROM fabric_leases WHERE switch=?', (switch,))}
+        for vm in plan['vms']:
+            if not vm.get('internet'):
+                continue
+            require(vm.get('host'), 'La VM con Internet requiere un servidor resuelto por VM Placement', 409)
+            old = before.get(vm['name'], {})
+            keep = old.get('external_vlan') if old.get('host') == vm['host'] and old.get('internet') else None
+            slot = next((s for s in cfg['circuits'] if s['host'] == vm['host'] and s['vlan'] not in used and
+                         (keep is None or s['vlan'] == keep)), None)
+            require(slot is not None, 'Falta un circuito libre hacia Internet en ' + vm['host'], 409)
+            used.add(slot['vlan'])
+            db.execute('INSERT INTO fabric_leases VALUES(?,?,?)', (switch, slot['vlan'], sid))
+            vm['external_vlan'] = slot['vlan']
+            key = '%s/%s/%d' % (sid, vm['name'], slot['vlan'])
+            vm['inet_circuit'] = {'id': hashlib.sha256(key.encode()).hexdigest()[:32],
+                                  'attachment': dict(host=vm['host'], port=slot['port'], vlan=slot['vlan'],
+                                                     segment=external)}
+        plan['fabric_physnet'] = cfg['physnet']
+
+    def connect_internet(self, ctx, plan):
+        switch = self.cfg['central_fabric']['openstack']['name']
+        for vm in plan['vms']:
+            if vm.get('inet_circuit'):
+                circuit = vm['inet_circuit']
+                ctx.store.resource_pending(ctx.sid, 'circuit', vm['name'])
+                self.backend.call(switch, 'circuit_connect', sid=circuit['id'], attachments=[circuit['attachment']])
+                ctx.store.resource_set(ctx.sid, 'circuit', vm['name'], 'CREATED', circuit['id'])
+        ctx.event('OS_INTERNET_CIRCUIT', ', '.join('%s: VLAN %d' % (vm['name'], vm['external_vlan'])
+                                                   for vm in plan['vms'] if vm.get('inet_circuit')))
+
+    def disconnect_internet(self, ctx, plan=None):
+        """Libera los circuitos de Internet del diario que el plan ya no usa (todos si plan es None)."""
+        keep = {vm['name']: vm['inet_circuit']['id'] for vm in (plan or {}).get('vms', []) if vm.get('inet_circuit')}
+        rows = [r for r in ctx.store.resources(ctx.sid) if r['kind'] == 'circuit' and r['status'] != 'DELETED'
+                and r['external_id'] and keep.get(r['name']) != r['external_id']]
+        if rows:
+            switch = self.cfg['central_fabric']['openstack']['name']
+            for row in rows:
+                self.backend.call(switch, 'circuit_disconnect', sid=row['external_id'])
+                ctx.store.resource_set(ctx.sid, 'circuit', row['name'], 'DELETED')
 
     # ---- utilidades -----------------------------------------------------------------------
     @property
@@ -400,8 +458,10 @@ class OpenStackDriver(ProviderDriver):
         inet = '..inet' if 'project_marker' in plan else '.inet'
         keys = {'server': {vm['name'] for vm in plan['vms']},
                 'port': {'%s.%s' % (vm['name'], nic['network']) for vm in plan['vms'] for nic in vm['nics']} |
-                        {vm['name'] + inet for vm in plan['vms'] if vm.get('internet')},
-                'network': {n['name'] for n in plan['networks']},
+                        {vm['name'] + inet for vm in plan['vms'] if vm.get('internet')} |
+                        {vm['name'] + '..external' for vm in plan['vms'] if vm.get('external_vlan')},
+                'network': {n['name'] for n in plan['networks']} |
+                           {'c%d' % vm['external_vlan'] for vm in plan['vms'] if vm.get('external_vlan')},
                 'security_group': {'rules-' + vm['name'] for vm in plan['vms'] if 'inbound_rules' in vm} |
                                   {'filtered' if 'inbound_rules' in vm else 'internet' for vm in plan['vms'] if vm.get('internet')}}
         keys['subnet'] = keys['network']
@@ -443,6 +503,7 @@ class OpenStackDriver(ProviderDriver):
     def update(self, plan, ctx):
         self.unscope(plan)   # el límite de broadcasts y los alias se recalculan con la ubicación nueva
         self.prune(plan, ctx, ('server', 'port'))
+        self.disconnect_internet(ctx, plan)
         detail = self.deploy(plan, ctx, update=True)
         self.prune(plan, ctx, ('security_group', 'subnet', 'network'))
         return 'Edición aplicada. ' + detail
@@ -598,6 +659,16 @@ class OpenStackDriver(ProviderDriver):
         else:
             for key, cidr in cidrs.items():
                 subnets[key] = network(key, cidr)
+            if any(vm.get('inet_circuit') for vm in plan['vms']):   # per_link: Internet por circuito hacia g5ext
+                candidates = self.call('GET', 'network', '/v2.0/subnets?network_id=' + external)['subnets']
+                available = [s for s in candidates if s.get('enable_dhcp') and ':' not in s['cidr']]
+                require(len(available) == 1, 'Se requiere una subred IPv4 con DHCP en la red externa', 503)
+                external_subnet = available[0]
+                for vm in plan['vms']:
+                    if vm.get('inet_circuit'):
+                        v = vm['external_vlan']
+                        subnets[v] = network('c%d' % v, external_subnet['cidr'], v)
+                self.connect_internet(ctx, plan)
         ctx.event('OS_NETWORKS', ', '.join(sorted(cidrs)))
         if filler:
             ctx.event('OS_UNADDRESSED', ', '.join('%s (relleno %s)' % kv for kv in sorted(filler.items())))
@@ -609,7 +680,7 @@ class OpenStackDriver(ProviderDriver):
                 inet_net = external
                 inet_body = {'name': vm['inet_os_name'], 'port_security_enabled': True,
                              'security_groups': [rules or groups['inbound_rules' in vm]]}
-                if plan.get('fabric'):
+                if vm.get('external_vlan'):
                     # IPAM y DHCP siguen en la red external compartida. La reserva no se conecta a Nova.
                     lease_key = vm['name'] + '..external'
                     lease_name = 'g5-%s-%s' % (ctx.sid[:8], lease_key)
@@ -627,12 +698,12 @@ class OpenStackDriver(ProviderDriver):
                 port = self.ensure(ctx, 'port', inet_key,
                                    lambda: self.find('network', '/v2.0/ports', 'ports', pid, name=vm['inet_os_name'], network_id=inet_net),
                                    lambda: self.call('POST', 'network', '/v2.0/ports', {'port': inet_body}, pid)['port'])
-                if plan.get('fabric'):
+                if vm.get('external_vlan'):
                     require(port['mac_address'].lower() == lease['mac_address'].lower() and
                             any(f['ip_address'] == lease['fixed_ips'][0]['ip_address'] for f in port['fixed_ips']),
                             'El puerto de Internet no coincide con su reserva DHCP', 503)
                 ports.append({'port': port['id']})
-                if plan.get('fabric') or (self.os_cfg.get('external_mtu', 1400) and port.get('mac_address')):
+                if vm.get('external_vlan') or (self.os_cfg.get('external_mtu', 1400) and port.get('mac_address')):
                     inet_mtu = (port['mac_address'].lower(), int(self.os_cfg.get('external_mtu', 1400)))
             for nic in vm['nics']:
                 net_id, subnet_id = subnets[nic.get('wire_vlan', nic['network'])]
@@ -797,6 +868,7 @@ class OpenStackDriver(ProviderDriver):
             pid = found['id'] if found and self.owns_project(plan, found) else None
         if not pid:
             fabric.disconnect(self.backend, plan)
+            self.disconnect_internet(ctx)
             self.unscope(plan)
             for key, row in journal.items():
                 ctx.store.resource_set(ctx.sid, key[0], key[1], 'DELETED')
@@ -823,6 +895,7 @@ class OpenStackDriver(ProviderDriver):
         for kind in DELETE_ORDER:
             if kind == 'network':
                 fabric.disconnect(self.backend, plan)
+                self.disconnect_internet(ctx)
                 self.unscope(plan)
             rows = [r for (k, _), r in journal.items() if k == kind and r['status'] != 'DELETED']
             if kind == 'project' and not rows:

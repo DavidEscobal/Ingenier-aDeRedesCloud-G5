@@ -218,8 +218,13 @@ class OpenStackDriverTests(OpenStackFixture):
 
     def test_edit_deployed_slice_adds_and_removes_vms_and_links(self):
         # R1B-I-13: quitar vm3 y su enlace; agregar vm4 colgada de vm2 (NIC nueva en caliente en una VM existente).
-        self.cfg['central_fabric'] = {'openstack': {'name': 'ovs2', 'role': 'switch', 'segment_range': [501, 510],
-                                                    'circuits': []}}
+        # vm4 tiene Internet: su NIC sale por un circuito propio de ovs2 hacia g5ext (VLAN 902 al headnode).
+        self.cfg['central_fabric'] = {'openstack': {
+            'name': 'ovs2', 'role': 'switch', 'segment_range': [2000, 2099], 'physnet': 'physnet1',
+            'external_tag': 2100, 'external_port': 'g5ext',
+            'external_circuit': {'host': 'headnode', 'uplink': 'aa', 'vlan': 902, 'port': 'g5ext'},
+            'circuits': [dict(host=h, uplink='u' + h, port='p%d' % v, vlan=v)
+                         for h, base in (('worker1', 700), ('worker2', 716)) for v in range(base, base + 3)]}}
         self.cfg['openstack'].update(network_model='per_link', broadcast_scope=True,
                                      computes={'worker1': {'host': '10.0.0.1'}, 'worker2': {'host': '10.0.0.2'}})
         spec = copy.deepcopy(LINEAL)
@@ -248,13 +253,21 @@ class OpenStackDriverTests(OpenStackFixture):
         names = {self.cloud.ports[p]['name'] for p in now['vm2']['ports']}
         self.assertTrue(any(n.endswith('vm2.link3') for n in names) and not any(n.endswith('vm2.link2') for n in names))
         self.assertEqual(sorted(n['name'].rsplit('-', 1)[-1] for n in self.cloud.networks.values()
-                                if n['name'].startswith('g5-')), ['link1', 'link3'])
+                                if n['name'].startswith('g5-')), ['c716', 'link1', 'link3'])
         self.assertFalse([p for p in self.cloud.ports.values() if p['name'].endswith(('vm3.link2', 'vm2.link2'))])
         events = [e['event'] for e in self.store.rows('SELECT event FROM events WHERE slice_id=?', (row['id'],))]
         self.assertIn('OS_NIC_ATTACHED', events)
-        self.assertIn('OS_INTERNET', events)
-        inet = [p for p in self.cloud.ports.values() if p['name'].endswith('vm4-' + 'inet') or p['network_id'] == 'net-ext']
-        self.assertEqual(len(inet), 1)
+        self.assertIn('OS_INTERNET_CIRCUIT', events)
+        circuit = self.store.get_slice(row['id'])['plan']['vms'][2]['inet_circuit']
+        self.assertEqual(circuit['attachment'], {'host': 'worker2', 'port': 'p716', 'vlan': 716, 'segment': 2100})
+        connects = [p for _, a, p in self.app.backend.calls if a == 'circuit_connect']
+        self.assertEqual(connects, [{'sid': circuit['id'], 'attachments': [circuit['attachment']]}])
+        inet = next(p for p in self.cloud.ports.values() if p['name'].endswith('vm4-' + 'inet'))
+        lease = next(p for p in self.cloud.ports.values() if p['network_id'] == 'net-ext')
+        net = self.cloud.networks[inet['network_id']]
+        self.assertEqual((net['provider:physical_network'], net['provider:segmentation_id']), ('physnet1', 716))
+        self.assertEqual(inet['mac_address'], lease['mac_address'])        # el DHCP del headnode reconoce la MAC
+        self.assertIn(inet['id'], servers()['vm4']['ports'][:1])            # primera NIC: ruta por defecto
         self.assertIn('OS_PARALLEL', events)
         self.assertEqual(job['action'], 'update')
 
@@ -266,6 +279,8 @@ class OpenStackDriverTests(OpenStackFixture):
         self.app.engine.process_one()
         self.assertEqual(self.store.get_slice(row['id'])['status'], 'DELETED')
         self.assertFalse([n for n in self.cloud.networks.values() if n['name'].startswith('g5-')])
+        self.assertEqual([p['sid'] for _, a, p in self.app.backend.calls if a == 'circuit_disconnect'], [circuit['id']])
+        self.assertFalse(self.store.rows('SELECT * FROM fabric_leases'))
         self.assertFalse(self.cloud.servers)
 
     def test_per_link_aliases_remote_neighbor_macs_on_the_switch_vm_compute(self):
