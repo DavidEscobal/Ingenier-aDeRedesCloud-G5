@@ -1,0 +1,79 @@
+{
+ "schema_version": 1,
+ "name": "lineal-3vm-paralelo",
+ "cluster": "openstack",
+ "description": "R3-I-04 y R3-I-06: 3 CirrOS sin servidor fijo (los ubica el VM Placement). Ver el evento OS_PARALLEL y el proyecto en Horizon.",
+ "nodes": [
+  {
+   "id": "vm1",
+   "image": "cirros-062",
+   "vcpus": 1,
+   "memory_mb": 512,
+   "disk_gb": 1,
+   "inbound_rules": [
+    {
+     "protocol": "icmp",
+     "cidr": "10.100.10.0/24"
+    }
+   ],
+   "position": {
+    "x": 0,
+    "y": 200
+   }
+  },
+  {
+   "id": "vm2",
+   "image": "cirros-062",
+   "vcpus": 1,
+   "memory_mb": 512,
+   "disk_gb": 1,
+   "inbound_rules": [
+    {
+     "protocol": "icmp",
+     "cidr": "10.100.10.0/24"
+    }
+   ],
+   "position": {
+    "x": 220,
+    "y": 200
+   }
+  },
+  {
+   "id": "vm3",
+   "image": "cirros-062",
+   "vcpus": 1,
+   "memory_mb": 512,
+   "disk_gb": 1,
+   "inbound_rules": [
+    {
+     "protocol": "icmp",
+     "cidr": "10.100.10.0/24"
+    }
+   ],
+   "position": {
+    "x": 440,
+    "y": 200
+   }
+  }
+ ],
+ "segments": [
+  {
+   "id": "l12",
+   "kind": "link",
+   "members": [
+    "vm1",
+    "vm2"
+   ],
+   "addressed": false
+  },
+  {
+   "id": "l23",
+   "kind": "link",
+   "members": [
+    "vm2",
+    "vm3"
+   ],
+   "addressed": false
+  }
+ ]
+}

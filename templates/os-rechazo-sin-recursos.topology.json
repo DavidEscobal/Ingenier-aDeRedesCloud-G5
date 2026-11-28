@@ -1,0 +1,157 @@
+{
+ "schema_version": 1,
+ "name": "rechazo-sin-recursos",
+ "cluster": "openstack",
+ "description": "R4-I-03: 6 VMs de 2 vCPU, 2 GB de RAM y 4 GB de disco (12 GB de RAM en total) no caben en worker1-3. El despliegue debe rechazarse con el motivo.",
+ "nodes": [
+  {
+   "id": "vm1",
+   "image": "cirros-062",
+   "vcpus": 2,
+   "memory_mb": 2048,
+   "disk_gb": 4,
+   "inbound_rules": [
+    {
+     "protocol": "icmp",
+     "cidr": "10.100.10.0/24"
+    }
+   ],
+   "position": {
+    "x": 0,
+    "y": 200
+   }
+  },
+  {
+   "id": "vm2",
+   "image": "cirros-062",
+   "vcpus": 2,
+   "memory_mb": 2048,
+   "disk_gb": 4,
+   "inbound_rules": [
+    {
+     "protocol": "icmp",
+     "cidr": "10.100.10.0/24"
+    }
+   ],
+   "position": {
+    "x": 220,
+    "y": 200
+   }
+  },
+  {
+   "id": "vm3",
+   "image": "cirros-062",
+   "vcpus": 2,
+   "memory_mb": 2048,
+   "disk_gb": 4,
+   "inbound_rules": [
+    {
+     "protocol": "icmp",
+     "cidr": "10.100.10.0/24"
+    }
+   ],
+   "position": {
+    "x": 440,
+    "y": 200
+   }
+  },
+  {
+   "id": "vm4",
+   "image": "cirros-062",
+   "vcpus": 2,
+   "memory_mb": 2048,
+   "disk_gb": 4,
+   "inbound_rules": [
+    {
+     "protocol": "icmp",
+     "cidr": "10.100.10.0/24"
+    }
+   ],
+   "position": {
+    "x": 660,
+    "y": 200
+   }
+  },
+  {
+   "id": "vm5",
+   "image": "cirros-062",
+   "vcpus": 2,
+   "memory_mb": 2048,
+   "disk_gb": 4,
+   "inbound_rules": [
+    {
+     "protocol": "icmp",
+     "cidr": "10.100.10.0/24"
+    }
+   ],
+   "position": {
+    "x": 880,
+    "y": 200
+   }
+  },
+  {
+   "id": "vm6",
+   "image": "cirros-062",
+   "vcpus": 2,
+   "memory_mb": 2048,
+   "disk_gb": 4,
+   "inbound_rules": [
+    {
+     "protocol": "icmp",
+     "cidr": "10.100.10.0/24"
+    }
+   ],
+   "position": {
+    "x": 1100,
+    "y": 200
+   }
+  }
+ ],
+ "segments": [
+  {
+   "id": "l12",
+   "kind": "link",
+   "members": [
+    "vm1",
+    "vm2"
+   ],
+   "addressed": false
+  },
+  {
+   "id": "l23",
+   "kind": "link",
+   "members": [
+    "vm2",
+    "vm3"
+   ],
+   "addressed": false
+  },
+  {
+   "id": "l34",
+   "kind": "link",
+   "members": [
+    "vm3",
+    "vm4"
+   ],
+   "addressed": false
+  },
+  {
+   "id": "l45",
+   "kind": "link",
+   "members": [
+    "vm4",
+    "vm5"
+   ],
+   "addressed": false
+  },
+  {
+   "id": "l56",
+   "kind": "link",
+   "members": [
+    "vm5",
+    "vm6"
+   ],
+   "addressed": false
+  }
+ ]
+}
