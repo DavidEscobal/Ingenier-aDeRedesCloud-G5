@@ -162,6 +162,8 @@ export default function EditSlice({ slice, onSaved, onClose }) {
       </table>
       {editing && (
         <div className="rules-box">
+          <h3>Reglas de {editing.name}</h3>
+          <p className="hint">Entrada: qué tráfico puede llegar a {editing.name} (para recibir ping, ICMP). Salida: qué puede enviar.</p>
           <TrafficRules direction="inbound" rules={editing.inbound_rules || []} onChange={(r) => setRules(editing.name, 'inbound_rules', r)} />
           <TrafficRules direction="outbound" rules={editing.outbound_rules || []} onChange={(r) => setRules(editing.name, 'outbound_rules', r)} />
         </div>
