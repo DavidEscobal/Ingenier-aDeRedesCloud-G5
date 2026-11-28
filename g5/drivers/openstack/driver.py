@@ -325,7 +325,7 @@ class OpenStackDriver(ProviderDriver):
         require(switch, 'Falta el switch central de OpenStack para limitar broadcasts', 503)
         return switch, sorted(self.os_cfg.get('computes', {}))
 
-    def scope(self, ctx, plan, placed, subnets):
+    def scope(self, ctx, plan, placed, subnets, macs):
         """EX2-R5-I-06: la VLAN de cada enlace solo llega a los computes que tienen VMs en él.
 
         En un compute, la VLAN de un enlace sin VMs en otros computes no sale por su uplink. En el switch central,
@@ -346,16 +346,40 @@ class OpenStackDriver(ProviderDriver):
         on_switch = {c: sorted(segment[n] for n, hs in hosts.items() if c not in hs or len(hs) == 1) for c in computes}
         on_compute = {c: sorted(segment[n] for n, hs in hosts.items() if hs == {c}) for c in computes}
         self.backend.call(switch, 'vlan_scope', sid=ctx.sid, blocked=on_switch)
+        if self.os_cfg.get('mac_alias', True):
+            self.alias(ctx, plan, placed, macs)
         for c in computes:
             if on_compute[c]:
                 self.backend.call(c, 'vlan_scope', sid=ctx.sid, blocked={'uplink': on_compute[c]})
         ctx.event('OS_SCOPE', '; '.join('%s: %s' % (n, '+'.join(sorted(hs))) for n, hs in sorted(hosts.items())))
+
+    def alias(self, ctx, plan, placed, macs):
+        """Caso D: una VM switch reenvía tramas de vecinas ubicadas en otro compute.
+
+        Esas tramas salen otra vez por el uplink del compute de la VM switch, y la red física (que aprende MAC sin
+        separar VLAN) vería la misma MAC en dos puertos. El agente de ese compute les pone un alias al salir y
+        lo quita al volver."""
+        by_host = {}
+        for switch in (vm for vm in plan['vms'] if vm.get('ovs_bridge')):
+            host, nets = placed[switch['name']], {nic['network'] for nic in switch['nics']}
+            for vm in plan['vms']:
+                if placed[vm['name']] != host:
+                    by_host.setdefault(host, set()).update(
+                        macs[vm['name'], nic['network']] for nic in vm['nics']
+                        if nic['network'] in nets and (vm['name'], nic['network']) in macs)
+        for host, found in sorted(by_host.items()):
+            if found:
+                self.backend.call(host, 'mac_alias', sid=ctx.sid, macs=sorted(found))
+                ctx.event('OS_MAC_ALIAS', '%s: %d MAC de vecinas remotas' % (host, len(found)))
 
     def unscope(self, plan):
         if self.per_link and self.os_cfg.get('broadcast_scope'):
             switch, computes = self.scope_nodes()
             for node in [switch] + computes:
                 self.backend.call(node, 'vlan_unscope', sid=plan['id'])
+            if self.os_cfg.get('mac_alias', True):
+                for node in computes:
+                    self.backend.call(node, 'mac_unalias', sid=plan['id'])
 
     def call(self, method, service, path, body=None, project_id=None, headers=None):
         return self.session.request(method, service, path, body, project_id, headers)[1]
@@ -550,6 +574,8 @@ class OpenStackDriver(ProviderDriver):
                                    lambda: self.find('network', '/v2.0/ports', 'ports', pid, name=nic['os_name'], network_id=net_id),
                                    lambda: self.call('POST', 'network', '/v2.0/ports', body, pid)['port'])
                 ports.append({'port': port['id']})
+                if port.get('mac_address'):
+                    macs[vm['name'], nic['network']] = port['mac_address'].lower()
                 if nic['network'] in filler and port.get('mac_address'):
                     unaddressed.append(port['mac_address'].lower())
             if vm.get('ovs_bridge'):
@@ -576,12 +602,12 @@ class OpenStackDriver(ProviderDriver):
             placed[vm['name']] = active.get('OS-EXT-SRV-ATTR:host', '?')
             if plan.get('fabric'):
                 require(placed[vm['name']] == vm['host'], 'Nova ubicó la VM fuera del circuito reservado', 503)
-        placed = {}
+        placed, macs = {}, {}
         self.parallel([lambda vm=vm: server(vm) for vm in plan['vms']])
         detail = ', '.join('%s@%s' % (k, placed[k]) for k in sorted(placed))
         ctx.event('OS_PLACED', detail)
         if self.per_link and self.os_cfg.get('broadcast_scope'):
-            self.scope(ctx, plan, placed, subnets)
+            self.scope(ctx, plan, placed, subnets, macs)
         return 'Instancias ACTIVE en Nova: ' + detail
 
     def external_access(self, ctx, plan, pid):

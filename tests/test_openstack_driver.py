@@ -216,6 +216,35 @@ class OpenStackDriverTests(OpenStackFixture):
         undone = sorted(node for node, action, _ in self.app.backend.calls if action == 'vlan_unscope')
         self.assertEqual(undone, ['ovs2', 'worker1', 'worker2'])
 
+    def test_per_link_aliases_remote_neighbor_macs_on_the_switch_vm_compute(self):
+        # Caso D: vm1 y vm3 en worker1, la VM switch vm2 sola en worker2.
+        self.cfg['central_fabric'] = {'openstack': {'name': 'ovs2', 'role': 'switch', 'segment_range': [501, 510],
+                                                    'circuits': []}}
+        self.cfg['openstack'].update(network_model='per_link', broadcast_scope=True,
+                                     computes={'worker1': {'host': '10.0.0.1'}, 'worker2': {'host': '10.0.0.2'}})
+        self.cloud.images.append(dict(id='img-ubuntu', name='ubuntu-24.04-minimal-cloudimg-amd64', status='active'))
+        spec = copy.deepcopy(LINEAL)
+        spec['guest'] = {'username': 'alumno', 'password_hash': '$6$testsalt$' + 'b' * 86}
+        for net in spec['networks']:
+            del net['cidr']
+        for vm, host in zip(spec['vms'], ('worker1', 'worker2', 'worker1')):
+            vm['host'] = host
+            for nic in vm['nics']:
+                nic.pop('ip', None)
+        spec['vms'][1].update(image='ubuntu-24.04-minimal-cloudimg-amd64', ovs_bridge=True)
+        row = self.run_job(self.store.create('profesor', 'os-alias-01', validate(spec, self.cfg)))
+        self.assertEqual(row['status'], 'READY', self.store.rows('SELECT * FROM events'))
+        macs = sorted(self.cloud.ports[p]['mac_address'] for s in self.cloud.servers.values()
+                      if s['name'].endswith(('-vm1', '-vm3')) for p in s['ports'])
+        calls = [(node, params) for node, action, params in self.app.backend.calls if action == 'mac_alias']
+        self.assertEqual(calls, [('worker2', {'sid': row['id'], 'macs': macs})])
+        self.assertEqual(len(macs), 2)
+        self.store.mutate(row['id'], 'profesor', True, 'os-alias-del', 'delete')
+        self.app.engine.process_one()
+        self.assertEqual(self.store.get_slice(row['id'])['status'], 'DELETED')
+        undone = sorted(node for node, action, _ in self.app.backend.calls if action == 'mac_unalias')
+        self.assertEqual(undone, ['worker1', 'worker2'])
+
     def test_per_link_model_ignores_circuits_and_maps_rules_to_security_groups(self):
         # Modelo LAB3/LAB5: aunque exista el inventario de OVS2, una red Neutron por enlace y reglas en security groups.
         self.cfg['central_fabric'] = {'openstack': {

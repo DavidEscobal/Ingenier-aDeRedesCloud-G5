@@ -512,6 +512,36 @@ class AgentTests(Fixture):
         with self.assertRaises(AgentError):
             agent.vlan_scope(sid, {'worker9': [150]})                  # un servidor solo limita su propio uplink
 
+    def test_mac_alias_rewrites_remote_neighbor_macs_on_the_uplink_and_undoes_it(self):
+        # Caso D: las MAC de vecinas remotas salen con alias 06:.. y se restauran al volver.
+        agent = self.agent('worker'); sid = 'd' * 32
+        agent.cfg.update(role='compute', bridge='br-vlan', data_ports=['ens3'])
+        calls = []
+
+        def fake(*args, **kw):
+            calls.append((args, kw.get('input')))
+            return {('ovs-vsctl', 'port-to-br', 'ens3'): 'br-vlan',
+                    ('ovs-vsctl', 'get', 'Interface', 'phy-br-vlan', 'ofport'): '2',
+                    ('ovs-vsctl', 'get', 'Interface', 'ens3', 'ofport'): '1'}.get(args, '')
+        write = mock.patch('g5.agent.atomic', side_effect=lambda path, value: Path(path).write_text(json.dumps(value)))
+        with mock.patch('g5.agent.output', side_effect=fake), write:
+            self.assertEqual(agent.mac_alias(sid, ['fa:16:3e:00:00:01', 'fa:16:3e:00:00:03']), {'aliased': 2})
+            flows = next(i for a, i in calls if 'add-flows' in a).splitlines()
+            self.assertEqual(len(flows), 8)
+            self.assertTrue(all(f.startswith('cookie=0x' + 'd' * 16 + ',table=0,') for f in flows))
+            self.assertIn('in_port=2,arp,dl_src=fa:16:3e:00:00:01,actions=set_field:06:16:3e:00:00:01->eth_src,'
+                          'set_field:06:16:3e:00:00:01->arp_sha,resubmit(,0)', flows[0])
+            self.assertIn('in_port=1,dl_dst=06:16:3e:00:00:03,actions=set_field:fa:16:3e:00:00:03->eth_dst,output:2', flows[-1])
+            self.assertEqual(agent.mac_unalias(sid), {'removed': 2})
+            self.assertEqual(agent.mac_unalias(sid), {'removed': 0})
+        self.assertEqual(sum(a == ('ovs-ofctl', 'del-flows', 'br-vlan', 'cookie=0x' + 'd' * 16 + '/-1') for a, _ in calls), 2)
+        for bad in (['06:16:3e:00:00:01'], ['fb:16:3e:00:00:01'], ['fa:16:3e:00:00:01', 'fe:16:3e:00:00:01'], ['FA:16']):
+            with self.assertRaises(AgentError):
+                agent.mac_alias(sid, bad)
+        agent.cfg['role'] = 'worker'
+        with self.assertRaises(AgentError):
+            agent.mac_alias(sid, ['fa:16:3e:00:00:01'])
+
     def test_dot1q_rules_become_a_two_port_filter_bridge_per_tap(self):
         self.cfg['transport'] = 'dot1q'
         self.spec['publications'] = []

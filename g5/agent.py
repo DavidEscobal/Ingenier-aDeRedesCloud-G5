@@ -846,6 +846,55 @@ class Agent:
                 path.unlink()
         return {'restored': restored}
 
+    def mac_alias(self, sid, macs, **_):
+        """Caso D: VM switch en este compute con vecinas en otro compute.
+
+        La red física entre servidores aprende las MAC sin separar VLAN. Si una trama de una vecina vuelve a salir
+        por este uplink después de pasar por la VM switch, la red ve la misma MAC en dos puertos y la descarta.
+        Estas MAC salen con un alias (primer byte 06, unicast administrado localmente; también dentro del ARP) y
+        se restauran al volver dirigidas al alias. Flujos OpenFlow con la cookie del slice en el bridge del uplink."""
+        ident(sid, r'[0-9a-f]{32}')
+        ensure(self.cfg['role'] == 'compute', 'Alias de MAC solo en computes de OpenStack')
+        ensure(isinstance(macs, list) and len(macs) <= 128, 'MAC inválidas')
+        for m in macs:
+            ensure(isinstance(m, str) and re.fullmatch(r'[0-9a-f]{2}(:[0-9a-f]{2}){5}', m) and
+                   int(m[:2], 16) & 1 == 0 and m[:2] != '06', 'MAC inválida')
+        macs = sorted(set(macs))
+        aliases = {'06' + m[2:] for m in macs}
+        ensure(len(aliases) == len(macs), 'Alias de MAC en conflicto')
+        bridge, uplink = self.cfg.get('bridge', 'br-vlan'), self.scope_port('uplink')
+        ensure(output('ovs-vsctl', 'port-to-br', uplink) == bridge, 'El uplink no está en ' + bridge)
+        inner = output('ovs-vsctl', 'get', 'Interface', 'phy-' + bridge, 'ofport')
+        outer = output('ovs-vsctl', 'get', 'Interface', uplink, 'ofport')
+        ensure(inner.isdigit() and outer.isdigit() and int(inner) > 0 and int(outer) > 0, 'Puertos OpenFlow inválidos')
+        cookie = 'cookie=0x' + sid[:16]
+        flows = []
+        for m in macs:
+            a = '06' + m[2:]
+            flows += [
+                '%s,table=0,priority=20,in_port=%s,arp,dl_src=%s,actions=set_field:%s->eth_src,set_field:%s->arp_sha,resubmit(,0)' % (cookie, inner, m, a, a),
+                '%s,table=0,priority=19,in_port=%s,dl_src=%s,actions=set_field:%s->eth_src,resubmit(,0)' % (cookie, inner, m, a),
+                '%s,table=0,priority=20,in_port=%s,arp,dl_dst=%s,actions=set_field:%s->eth_dst,set_field:%s->arp_tha,output:%s' % (cookie, outer, a, m, m, inner),
+                '%s,table=0,priority=19,in_port=%s,dl_dst=%s,actions=set_field:%s->eth_dst,output:%s' % (cookie, outer, a, m, inner)]
+        path = self.root / 'switch' / ('alias-' + sid + '.json')
+        with self.lock('fabric'):
+            atomic(path, {'bridge': bridge, 'macs': macs})  # registrar antes del efecto
+            output('ovs-ofctl', 'del-flows', bridge, cookie + '/-1')
+            if flows:
+                output('ovs-ofctl', '-O', 'OpenFlow13', 'add-flows', bridge, '-', input=''.join(f + '\n' for f in flows))
+        return {'aliased': len(macs)}
+
+    def mac_unalias(self, sid, **_):
+        ident(sid, r'[0-9a-f]{32}')
+        path = self.root / 'switch' / ('alias-' + sid + '.json')
+        with self.lock('fabric'):
+            if not path.exists():
+                return {'removed': 0}
+            record = json.loads(path.read_text())
+            output('ovs-ofctl', 'del-flows', record['bridge'], 'cookie=0x%s/-1' % sid[:16])
+            path.unlink()
+        return {'removed': len(record['macs'])}
+
     def fabric_delete(self, sid, **_):
         ident(sid, r'[0-9a-f]{32}')
         atomic(self.root / 'tombstones' / (sid + '.json'), {'deleted_at': time.time()})
@@ -1752,7 +1801,7 @@ def main():
     request = json.loads(line.decode())
     action = request.pop('action')
     actions = ('doctor', 'bootstrap', 'prepare', 'image_status', 'image_receive', 'cache_gc',
-               'circuit_plan', 'circuit_connect', 'circuit_connect_filtered', 'circuit_disconnect', 'restore_filters', 'vlan_scope', 'vlan_unscope', 'fabric_add', 'fabric_delete', 'network', 'gateway', 'gateway_data', 'vm_ensure', 'vm_stop', 'guest_setup', 'guest_probe', 'inventory', 'qinq_capture', 'inspect', 'delete',
+               'circuit_plan', 'circuit_connect', 'circuit_connect_filtered', 'circuit_disconnect', 'restore_filters', 'vlan_scope', 'vlan_unscope', 'mac_alias', 'mac_unalias', 'fabric_add', 'fabric_delete', 'network', 'gateway', 'gateway_data', 'vm_ensure', 'vm_stop', 'guest_setup', 'guest_probe', 'inventory', 'qinq_capture', 'inspect', 'delete',
                'diag_datapath', 'diag_capture', 'diag_ovs', 'diag_console', 'metrics')
     ensure(action in actions, 'Acción no admitida')
     if action == 'image_receive':
