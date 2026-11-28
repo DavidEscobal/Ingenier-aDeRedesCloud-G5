@@ -1,6 +1,25 @@
 # ESTADO DEL PROYECTO — PUCP Private Cloud Orchestrator G5
 
-> **Leer primero en cada sesión nueva.** Última actualización del 2026-11-22.
+> **Leer primero en cada sesión nueva.** Última actualización del 2026-11-27.
+
+## 2026-11-27 — OpenStack: casos A–F con ping exitoso (rama `os-red-por-enlace`)
+
+- **Resultado.** En OpenStack, la VM switch funciona en todas las ubicaciones probadas: mismo worker, workers
+  distintos y la VM switch sola en otro worker. Se usan VLAN por enlace, límite de broadcasts (EX2-R5-I-06) y alias
+  de MAC por OpenFlow, sin túneles. Evidencia: [MS-23](docs/evidencias/F2/MS-23_openstack_red_por_enlace_casos_A_F.md).
+- **Dónde está el código.** En la rama `os-red-por-enlace`, ya subida a GitHub; `fase2` no cambió. En `app` se
+  copió con `docker cp` y es temporal hasta fusionar la rama y reconstruir la imagen.
+- **Agentes.** worker1–3 tienen el agente G5 (rol `compute`); ovs2 tiene el agente actualizado. Los instaladores
+  se generan con `python scripts/os_compute_agent_bundle.py DESTINO`.
+
+### Próxima sesión
+
+1. Linux con `transport: dot1q`, que sigue sin probarse en el clúster. Antes hay que corregir el inventario: en
+   server1–4 la gestión real está en `ens4` y los datos en `ens3`. Se necesitan `sudo ovs-vsctl show` en ovs1 y
+   la autorización para cambiar el inventario.
+2. Corregir `host` en el `node.json` de worker1–3 con su IP de gestión real. El aviso de `doctor` es cosmético.
+3. Decidir con el equipo el PR de `os-red-por-enlace` a `fase2` y reconstruir la imagen de `platform-manager`.
+4. Resolver las contradicciones de documentos listadas en MS-23 §6.
 
 ## 2026-11-22 — Reanudación del laboratorio VNRT (prioridad EX2: OpenStack)
 
