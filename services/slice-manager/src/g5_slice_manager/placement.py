@@ -180,6 +180,32 @@ class Planner:
                 summary["attempts"] = attempt + 1
                 return job, summary
 
+    async def admit_new(self, spec, names, zone, submit, attempts=3, wait=2.0):
+        """Edición de un slice desplegado: el algoritmo ubica solo las VMs nuevas `names`. Las que ya existen
+        conservan su servidor y su consumo ya aparece en el monitoreo (no se cuentan dos veces)."""
+        provider = spec.get("provider", "linux")
+        async with self.locks.setdefault(provider, asyncio.Lock()):
+            for attempt in range(attempts):
+                part = dict(spec, vms=[v for v in spec["vms"] if v.get("name") in names])
+                placed_part, summary = await self.plan(part, zone)
+                where = {v["name"]: v for v in placed_part["vms"]}
+                placed = copy.deepcopy(spec)
+                for vm in placed["vms"]:
+                    if vm.get("name") in where:
+                        vm["host"] = where[vm["name"]]["host"]
+                        if "zone" in where[vm["name"]]:
+                            vm["zone"] = where[vm["name"]]["zone"]
+                try:
+                    job = await submit(placed)
+                except HTTPException as exc:
+                    if exc.status_code == 409 and "apacidad" in str(exc.detail) and attempt + 1 < attempts:
+                        await asyncio.sleep(wait)
+                        continue
+                    raise
+                self.ledger.add(provider, placed_part)
+                summary.update(attempts=attempt + 1, edit=True)
+                return job, summary
+
     async def admit_auto(self, spec, zone, submit, attempts=3, wait=2.0):
         """`provider: "auto"`: planifica el slice en cada proveedor y despliega en el mejor.
 

@@ -174,6 +174,22 @@ class SlicePlacement(unittest.TestCase):
         with self.assertRaises(HTTPException):                       # otros 409 no se reintentan
             run(planner.admit(SPEC, None, other, wait=0))
 
+    def test_edicion_ubica_solo_las_vms_nuevas(self):
+        # R1B-I-13: vm1 y vm2 ya existen en worker1 (su consumo ya está en el monitoreo); solo vm3 pasa por el algoritmo.
+        env = Env([host("worker1", vcpus_used=2), host("worker2")])
+        spec = json.loads(json.dumps(SPEC))
+        spec["vms"][0]["host"] = spec["vms"][1]["host"] = "worker1"
+        sent = []
+
+        async def submit(s):
+            sent.append(s)
+            return {"id": "j", "slice_id": "s", "status": "PENDING"}
+        _, summary = run(env.planner().admit_new(spec, {"vm3"}, None, submit))
+        self.assertEqual([v["id"] for v in env.placements[0]["vms"]], ["vm3"])
+        self.assertEqual([v["host"] for v in sent[0]["vms"][:2]], ["worker1", "worker1"])
+        self.assertIn(sent[0]["vms"][2]["host"], ("worker1", "worker2"))
+        self.assertTrue(summary["edit"])
+
     def test_vm_fijada_por_el_usuario(self):
         env = Env([host("worker1"), host("worker2")])
         spec = json.loads(json.dumps(SPEC)); spec["vms"][0]["host"] = "worker2"

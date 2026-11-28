@@ -60,6 +60,14 @@ class SliceCreate(BaseModel):
     guest: GuestAccess | None = Field(default=None, description="Acceso a las VMs Ubuntu (Ex2); solo viaja el hash")
 
 
+class SliceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    spec: dict[str, Any] = Field(description="Especificación completa del slice editado (formato del platform-manager). "
+                                             "Nombre, proveedor y credenciales se conservan del slice desplegado.")
+    zone: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                             description="Zona de disponibilidad para las VMs nuevas")
+
+
 class Accepted(BaseModel):
     slice_id: str
     operation_id: str
@@ -555,6 +563,54 @@ async def delete_slice(slice_id: SliceId, request: Request, key: IdempotencyKey,
         return Accepted(slice_id=slice_id, operation_id=job["id"], status=job["status"])
     except (KeyError, TypeError, ValidationError):
         raise HTTPException(502, "platform_bad_response") from None
+
+
+@app.put("/v1/slices/{slice_id}", response_model=Accepted, status_code=202, tags=["slices"])
+async def update_slice(slice_id: SliceId, body: SliceUpdate, request: Request, key: IdempotencyKey,
+                       token=Depends(credentials_token), user: UserView = Depends(current_user)) -> Accepted:
+    """Edita un slice desplegado (R1B-I-13): agregar o quitar VMs y enlaces, o cambiar reglas. Las VMs nuevas
+    pasan por el VM Placement; las existentes conservan su servidor."""
+    _, registry = platform_ready(request)
+    row = await manageable(request, registry, slice_id, user, token, "slice.update")
+    state = await platform_call(request, "GET", "/v1/slices/" + slice_id)
+    current = state.get("spec") if isinstance(state, dict) and isinstance(state.get("spec"), dict) else {}
+    spec = dict(body.spec)
+    vms = spec.get("vms")
+    if not isinstance(vms, list) or not vms or not all(isinstance(v, dict) and isinstance(v.get("name"), str) for v in vms):
+        raise HTTPException(422, "invalid_spec: se requiere la lista de VMs con nombre")
+    if spec.get("provider", current.get("provider")) != current.get("provider"):
+        raise HTTPException(409, "No se puede cambiar el proveedor de un slice desplegado")
+    spec.update(name=current.get("name"), provider=current.get("provider"))
+    spec.pop("guest", None)
+    if current.get("guest"):   # las credenciales (solo el hash) no viajan desde el navegador
+        spec["guest"] = current["guest"]
+    before = {v["name"]: v for v in current.get("vms", []) if isinstance(v, dict) and v.get("name")}
+    spec["vms"] = [dict(v) for v in vms]
+    for vm in spec["vms"]:
+        if vm["name"] in before:
+            for field in ("host", "zone"):
+                if before[vm["name"]].get(field):
+                    vm[field] = before[vm["name"]][field]
+                else:
+                    vm.pop(field, None)
+    new = {vm["name"] for vm in spec["vms"] if vm["name"] not in before and not vm.get("host")}
+    submit = lambda s: platform_call(request, "PUT", "/v1/slices/" + slice_id, s, platform_key(user, key))
+    planner, summary = request.app.state.planner, None
+    if new:
+        if not planner:
+            raise HTTPException(409, "Las VMs nuevas necesitan servidor: el VM Placement no está activo")
+        job, summary = await planner.admit_new(spec, new, body.zone, submit)
+    else:
+        job = await submit(spec)
+    try:
+        accepted = Accepted(slice_id=slice_id, operation_id=job["id"], status=job["status"], placement=summary)
+    except (KeyError, TypeError, ValidationError):
+        raise HTTPException(502, "platform_bad_response") from None
+    if summary:
+        registry.set_placement(slice_id, summary)
+    if row["iam_registered"]:   # IAM conoce las VMs del slice (consolas de alumnos asignados)
+        await register_in_iam(request, slice_id, user, dict(spec, __course=row["course_id"]))
+    return accepted
 
 
 @app.post("/v1/slices/{slice_id}/vms/{vm}/console", response_model=Console, tags=["slices"])

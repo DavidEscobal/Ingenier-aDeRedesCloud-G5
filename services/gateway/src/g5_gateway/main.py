@@ -183,6 +183,12 @@ class SliceCreate(BaseModel):
     guest: dict[str, Any] | None = Field(default=None, description="Acceso a VMs Ubuntu; lo valida el slice-manager")
 
 
+class SliceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    spec: dict[str, Any]
+    zone: str | None = Field(default=None, max_length=64)
+
+
 async def upstream_call(client, name: str, method: str, path: str, access_token: str, body=None, key=None):
     """Reenvío explícito a un servicio interno: token del usuario, cuerpo JSON y errores con detalle legible."""
     if client is None:
@@ -239,6 +245,12 @@ async def list_slices(request: Request, access_token=Depends(token)):
 @app.get("/v1/slices/{slice_id}", tags=["slices"], responses=ERROR_RESPONSES)
 async def get_slice(slice_id: SliceId, request: Request, access_token=Depends(token)):
     return await slice_call(request, "GET", "/v1/slices/" + slice_id, access_token)
+
+
+@app.put("/v1/slices/{slice_id}", status_code=202, tags=["slices"], responses=ERROR_RESPONSES)
+async def update_slice(slice_id: SliceId, body: SliceUpdate, request: Request, key: IdempotencyKey,
+                       access_token=Depends(token)):
+    return await slice_call(request, "PUT", "/v1/slices/" + slice_id, access_token, body.model_dump(exclude_none=True), key)
 
 
 @app.delete("/v1/slices/{slice_id}", status_code=202, tags=["slices"], responses=ERROR_RESPONSES)

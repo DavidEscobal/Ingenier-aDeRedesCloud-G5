@@ -75,12 +75,15 @@ class FakePlatform:
                     if self.command == "GET":
                         return self.reply(200, {"id": sid, "status": fake.slices[sid]["status"], "plan": {},
                                                 "spec": fake.slices[sid]["spec"]})
+                    if self.command == "PUT":
+                        fake.slices[sid].update(status="UPDATING", spec=body)
+                        return self.reply(202, {"id": uuid.uuid4().hex, "slice_id": sid, "status": "PENDING"})
                     if self.command == "DELETE":
                         fake.slices[sid]["status"] = "DELETING"
                         return self.reply(202, {"id": uuid.uuid4().hex, "slice_id": sid, "status": "PENDING"})
                 return self.reply(404, {"error": "Slice inexistente"})
 
-            do_GET = do_POST = do_DELETE = handle_any
+            do_GET = do_POST = do_DELETE = do_PUT = handle_any
 
             def log_message(self, *args):
                 pass
@@ -164,6 +167,40 @@ class SliceFlowTests(unittest.TestCase):
                                   headers={"Idempotency-Key": uuid.uuid4().hex})
         self.assertEqual((status, deleted["slice_id"]), (202, sid))
         self.assertEqual(request(self.gw + "/v1/slices/" + sid, token=self.prof)[1]["status"], "DELETING")
+
+    def test_professor_edits_deployed_slice_keeping_name_hosts_and_credentials(self):
+        # R1B-I-13: la edición conserva nombre, proveedor, servidor de las VMs existentes y el hash de credenciales.
+        spec = dict(SPEC, guest={"username": "alumno", "password_hash": "$6$sal$" + "x" * 86},
+                    vms=[dict(SPEC["vms"][0], host="worker1")])
+        status, accepted = self.create(self.prof, spec)
+        self.assertEqual(status, 202, accepted)
+        sid = accepted["slice_id"]
+        edited = {"name": "otro-nombre", "provider": "openstack",
+                  "networks": [{"name": "l1", "cidr": "10.60.1.0/24"}, {"name": "l2"}],
+                  "vms": [{"name": "vm1", "image": "cirros", "vcpus": 1, "memory_mb": 512, "disk_gb": 1,
+                           "host": "worker3", "nics": [{"network": "l1"}, {"network": "l2"}]},
+                          {"name": "vm2", "image": "cirros", "vcpus": 1, "memory_mb": 512, "disk_gb": 1,
+                           "host": "worker2", "nics": [{"network": "l2"}]}]}
+        key = uuid.uuid4().hex
+        status, job = request(self.gw + "/v1/slices/" + sid, "PUT", self.prof, {"spec": edited},
+                              headers={"Idempotency-Key": key})
+        self.assertEqual((status, job["slice_id"]), (202, sid), job)
+        call = self.platform.calls[-1]
+        self.assertEqual((call["method"], call["path"]), ("PUT", "/v1/slices/" + sid))
+        self.assertNotEqual(call["key"], key, "la clave se separa por usuario")
+        sent = call["body"]
+        self.assertEqual((sent["name"], sent["guest"]), (SPEC["name"], spec["guest"]))
+        self.assertEqual([v.get("host") for v in sent["vms"]], ["worker1", "worker2"])   # vm1 conserva su servidor
+        # Sin VM Placement activo, una VM nueva sin servidor no se puede ubicar.
+        orphan = dict(edited, vms=[edited["vms"][0], dict(edited["vms"][1], name="vm3", host=None)])
+        orphan["vms"][1].pop("host")
+        status, error = request(self.gw + "/v1/slices/" + sid, "PUT", self.prof, {"spec": orphan},
+                                headers={"Idempotency-Key": uuid.uuid4().hex})
+        self.assertEqual(status, 409, error)
+        # Otro profesor no puede editarlo.
+        status, _ = request(self.gw + "/v1/slices/" + sid, "PUT", self.other, {"spec": edited},
+                            headers={"Idempotency-Key": uuid.uuid4().hex})
+        self.assertEqual(status, 404)
 
     def test_guest_password_reaches_platform_only_as_sha512_hash(self):
         from g5_slice_manager.guest import sha512_crypt
