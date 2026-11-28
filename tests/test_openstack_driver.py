@@ -234,8 +234,9 @@ class OpenStackDriverTests(OpenStackFixture):
         edited['networks'] = [spec['networks'][0], {'name': 'link3', 'cidr': '192.168.13.0/28'}]
         edited['vms'] = [edited['vms'][0], edited['vms'][1],
                          {'name': 'vm4', 'image': 'cirros', 'vcpus': 1, 'memory_mb': 512, 'disk_gb': 1,
-                          'host': 'worker2', 'nics': [{'network': 'link3'}]}]
+                          'host': 'worker2', 'internet': True, 'nics': [{'network': 'link3'}]}]
         edited['vms'][1]['nics'] = [{'network': 'link1'}, {'network': 'link3'}]
+        self.cloud.add_external()                                         # vm4 nueva con salida a Internet
         job = self.store.update(row['id'], 'profesor', False, 'os-edit-0002', validate(edited, self.cfg))
         self.assertEqual(self.store.get_slice(row['id'])['status'], 'UPDATING')
         self.app.engine.process_one()
@@ -246,10 +247,14 @@ class OpenStackDriverTests(OpenStackFixture):
         self.assertEqual(len(now['vm2']['ports']), vm2_ports)            # perdió link2 y ganó link3
         names = {self.cloud.ports[p]['name'] for p in now['vm2']['ports']}
         self.assertTrue(any(n.endswith('vm2.link3') for n in names) and not any(n.endswith('vm2.link2') for n in names))
-        self.assertEqual(sorted(n['name'].rsplit('-', 1)[-1] for n in self.cloud.networks.values()), ['link1', 'link3'])
+        self.assertEqual(sorted(n['name'].rsplit('-', 1)[-1] for n in self.cloud.networks.values()
+                                if n['name'].startswith('g5-')), ['link1', 'link3'])
         self.assertFalse([p for p in self.cloud.ports.values() if p['name'].endswith(('vm3.link2', 'vm2.link2'))])
         events = [e['event'] for e in self.store.rows('SELECT event FROM events WHERE slice_id=?', (row['id'],))]
         self.assertIn('OS_NIC_ATTACHED', events)
+        self.assertIn('OS_INTERNET', events)
+        inet = [p for p in self.cloud.ports.values() if p['name'].endswith('vm4-' + 'inet') or p['network_id'] == 'net-ext']
+        self.assertEqual(len(inet), 1)
         self.assertIn('OS_PARALLEL', events)
         self.assertEqual(job['action'], 'update')
 
@@ -260,7 +265,8 @@ class OpenStackDriverTests(OpenStackFixture):
         self.store.mutate(row['id'], 'profesor', True, 'os-edit-del', 'delete')
         self.app.engine.process_one()
         self.assertEqual(self.store.get_slice(row['id'])['status'], 'DELETED')
-        self.assertEqual(self.counts(), (1, 0, 0, 0, 0))   # solo queda el proyecto de administración del fake
+        self.assertFalse([n for n in self.cloud.networks.values() if n['name'].startswith('g5-')])
+        self.assertFalse(self.cloud.servers)
 
     def test_per_link_aliases_remote_neighbor_macs_on_the_switch_vm_compute(self):
         # Caso D: vm1 y vm3 en worker1, la VM switch vm2 sola en worker2.

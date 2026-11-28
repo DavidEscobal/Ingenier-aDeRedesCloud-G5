@@ -201,3 +201,4 @@ input:focus, select:focus { outline: 2px solid #9cc3e4; border-color: var(--bran
 .edit-slice ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .edit-slice .rules-box { display: grid; gap: 10px; margin: 10px 0; }
 .edit-slice .dialog-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
+.edit-slice label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; margin: 10px 0; }

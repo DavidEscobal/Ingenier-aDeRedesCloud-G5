@@ -51,7 +51,7 @@ function changes(before, after) {
     return old && JSON.stringify([old.inbound_rules, old.outbound_rules]) !== JSON.stringify([vm.inbound_rules, vm.outbound_rules])
   })
   return [
-    ...[...va].filter((n) => !vb.has(n)).map((n) => 'Agregar VM ' + n),
+    ...[...va].filter((n) => !vb.has(n)).map((n) => 'Agregar VM ' + n + (after.vms.find((v) => v.name === n).internet ? ' (con Internet)' : '')),
     ...[...vb].filter((n) => !va.has(n)).map((n) => 'Quitar VM ' + n),
     ...[...na].filter((n) => !nb.has(n)).map((n) => `Agregar enlace ${n} (${members(after, n).join(' – ')})`),
     ...[...nb].filter((n) => !na.has(n)).map((n) => `Quitar enlace ${n} (${members(before, n).join(' – ')})`),
@@ -63,7 +63,7 @@ export default function EditSlice({ slice, onSaved, onClose }) {
   const original = useMemo(() => clone(slice.spec), [slice.spec])
   const [spec, setSpec] = useState(() => clone(slice.spec))
   const [catalog, setCatalog] = useState(null)
-  const [vm, setVm] = useState({ name: '', image: '', size: '', connect: '', inbound: [], outbound: [{ protocol: 'all', cidr: '0.0.0.0/0' }] })
+  const [vm, setVm] = useState({ name: '', image: '', size: '', connect: '', internet: false, inbound: [], outbound: [{ protocol: 'all', cidr: '0.0.0.0/0' }] })
   const [link, setLink] = useState({ a: '', b: '', cidr: '' })
   const [rulesOf, setRulesOf] = useState('')
   const [error, setError] = useState('')
@@ -95,9 +95,9 @@ export default function EditSlice({ slice, onSaved, onClose }) {
     if (!vm.connect) return setError('Elige a qué VM se conecta la nueva VM.')
     const size = catalog.sizes.find((s) => s.id === vm.size)
     const added = { name: vm.name, image: vm.image, vcpus: size.vcpus, memory_mb: size.memory_mb, disk_gb: size.disk_gb,
-                    nics: [], inbound_rules: vm.inbound, outbound_rules: vm.outbound }
+                    nics: [], inbound_rules: vm.inbound, outbound_rules: vm.outbound, ...(vm.internet ? { internet: true } : {}) }
     setSpec(withLink({ ...spec, vms: [...spec.vms, added] }, vm.name, vm.connect))
-    setVm({ ...vm, name: '', connect: '' })
+    setVm({ ...vm, name: '', connect: '', internet: false })
   }
 
   function addLink() {
@@ -199,6 +199,10 @@ export default function EditSlice({ slice, onSaved, onClose }) {
             <label>Conectar a<select value={vm.connect} onChange={(e) => setVm({ ...vm, connect: e.target.value })}>
               <option value="">—</option>{names.map((n) => <option key={n}>{n}</option>)}</select></label>
           </div>
+          <label className="check">
+            <input type="checkbox" checked={vm.internet} onChange={(e) => setVm({ ...vm, internet: e.target.checked })} />
+            Salida a Internet (NIC extra en la red externa, con DHCP). Solo al crear la VM: no se activa en una VM existente.
+          </label>
           <p className="hint">Reglas de la VM nueva (las de una VM existente se cambian con su botón «Reglas»):</p>
           <TrafficRules direction="inbound" rules={vm.inbound} onChange={(r) => setVm({ ...vm, inbound: r })} />
           <TrafficRules direction="outbound" rules={vm.outbound} onChange={(r) => setVm({ ...vm, outbound: r })} />
