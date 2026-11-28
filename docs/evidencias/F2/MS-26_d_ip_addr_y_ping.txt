@@ -1,0 +1,24 @@
+^C
+--- 108.177.123.100 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2004ms
+rtt min/avg/max/mdev = 34.018/34.066/34.148/0.058 ms
+$ ip ad
+1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue qlen 1000
+    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
+    inet 127.0.0.1/8 scope host lo
+       valid_lft forever preferred_lft forever
+    inet6 ::1/128 scope host
+       valid_lft forever preferred_lft forever
+2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast qlen 1000
+    link/ether fa:16:3e:92:44:be brd ff:ff:ff:ff:ff:ff
+    inet 10.60.10.106/24 brd 10.60.10.255 scope global dynamic noprefixroute eth0
+       valid_lft 86283sec preferred_lft 75483sec
+    inet6 fe80::f816:3eff:fe92:44be/64 scope link
+       valid_lft forever preferred_lft forever
+3: eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast qlen 1000
+    link/ether fa:16:3e:4f:82:06 brd ff:ff:ff:ff:ff:ff
+    inet 169.254.51.9/16 brd 169.254.255.255 scope global noprefixroute eth1
+       valid_lft forever preferred_lft forever
+    inet6 fe80::f816:3eff:fe4f:8206/64 scope link
+       valid_lft forever preferred_lft forever
+$
