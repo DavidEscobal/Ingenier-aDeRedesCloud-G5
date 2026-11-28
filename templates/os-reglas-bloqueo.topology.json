@@ -1,0 +1,57 @@
+{
+ "schema_version": 1,
+ "name": "reglas-bloqueo",
+ "cluster": "openstack",
+ "description": "R5-I-03: a acepta ICMP de 10.100.10.0/24; b solo acepta SSH (TCP 22). Ping b->a funciona y a->b se bloquea. IPs a mano 10.100.10.1 (a) y .2 (b).",
+ "nodes": [
+  {
+   "id": "a",
+   "image": "cirros-062",
+   "vcpus": 1,
+   "memory_mb": 512,
+   "disk_gb": 1,
+   "host": "worker1",
+   "inbound_rules": [
+    {
+     "protocol": "icmp",
+     "cidr": "10.100.10.0/24"
+    }
+   ],
+   "position": {
+    "x": 0,
+    "y": 200
+   }
+  },
+  {
+   "id": "b",
+   "image": "cirros-062",
+   "vcpus": 1,
+   "memory_mb": 512,
+   "disk_gb": 1,
+   "host": "worker2",
+   "inbound_rules": [
+    {
+     "protocol": "tcp",
+     "port_min": 22,
+     "port_max": 22,
+     "cidr": "10.100.10.0/24"
+    }
+   ],
+   "position": {
+    "x": 340,
+    "y": 200
+   }
+  }
+ ],
+ "segments": [
+  {
+   "id": "lab",
+   "kind": "link",
+   "members": [
+    "a",
+    "b"
+   ],
+   "addressed": false
+  }
+ ]
+}
