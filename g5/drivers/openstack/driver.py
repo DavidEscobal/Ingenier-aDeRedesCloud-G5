@@ -923,6 +923,14 @@ class OpenStackDriver(ProviderDriver):
                 fabric.disconnect(self.backend, plan)
                 self.disconnect_internet(ctx)
                 self.unscope(plan)
+                # Puertos del slice fuera del diario (p. ej. una NIC de Internet reemplazada al editar).
+                for stray in self.call('GET', 'network', '/v2.0/ports?project_id=' + pid)['ports']:
+                    if stray.get('name', '').startswith('g5-%s-' % ctx.sid[:8]) and not stray.get('device_id'):
+                        try:
+                            self.call('DELETE', 'network', '/v2.0/ports/' + stray['id'])
+                        except OpenStackError as exc:
+                            if exc.status != 404:
+                                raise
             rows = [r for (k, _), r in journal.items() if k == kind and r['status'] != 'DELETED']
             if kind == 'project' and not rows:
                 rows = [{'kind': 'project', 'name': plan['project_name'], 'external_id': pid}]
