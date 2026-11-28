@@ -109,6 +109,8 @@ class SliceDetail(SliceView):
     events: list[SliceEvent]
     assignable: bool = False
     can_manage: bool = False
+    spec: dict[str, Any] | None = Field(default=None, description="Especificación vigente sin credenciales (solo dueño o "
+                                                                   "admin), base para editar el slice desplegado")
 
 
 class Assignment(BaseModel):
@@ -550,6 +552,7 @@ async def get_slice(slice_id: SliceId, request: Request, token=Depends(credentia
     manage = user.role == "admin" or row["owner_id"] == user.id
     return SliceDetail(**view(row, state.get("status", "UNKNOWN")).model_dump(), vms=vms, events=recent,
                        assignable=bool(row["iam_registered"]) and manage, can_manage=manage,
+                       spec={k: v for k, v in spec.items() if k != "guest"} if manage and spec else None,
                        placement=json.loads(row["placement"]) if row.get("placement") else None)
 
 

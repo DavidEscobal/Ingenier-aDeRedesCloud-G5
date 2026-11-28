@@ -193,3 +193,11 @@ input:focus, select:focus { outline: 2px solid #9cc3e4; border-color: var(--bran
 .traffic-rules legend { font-weight: 600; font-size: .875rem; }
 .traffic-rule { margin-bottom: .75rem; padding-bottom: .65rem; border-bottom: 1px solid #d6e0e8; }
 .rule-ports { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+
+/* Editar slice desplegado (R1B-I-13) */
+.edit-slice { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 20px; margin: 20px 0; }
+.edit-slice h3 { font-size: 14px; margin: 18px 0 8px; }
+.edit-slice .form-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin: 8px 0; }
+.edit-slice ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.edit-slice .rules-box { display: grid; gap: 10px; margin: 10px 0; }
+.edit-slice .dialog-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }

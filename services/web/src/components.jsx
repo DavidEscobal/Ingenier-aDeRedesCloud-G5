@@ -8,6 +8,7 @@ const STATUS = {
   QUEUED: ['En cola', 'wait'],
   PENDING: ['En cola', 'wait'],
   DEPLOYING: ['Desplegando', 'busy'],
+  UPDATING: ['Aplicando cambios', 'busy'],
   READY: ['Listo', 'ok'],
   DELETING: ['Borrando', 'busy'],
   DELETED: ['Borrado', 'off'],

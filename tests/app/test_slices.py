@@ -175,6 +175,9 @@ class SliceFlowTests(unittest.TestCase):
         status, accepted = self.create(self.prof, spec)
         self.assertEqual(status, 202, accepted)
         sid = accepted["slice_id"]
+        detail = request(self.gw + "/v1/slices/" + sid, token=self.prof)[1]
+        self.assertEqual(detail["spec"]["vms"][0]["name"], "vm1")
+        self.assertNotIn("guest", detail["spec"])                       # el hash nunca vuelve al navegador
         edited = {"name": "otro-nombre", "provider": "openstack",
                   "networks": [{"name": "l1", "cidr": "10.60.1.0/24"}, {"name": "l2"}],
                   "vms": [{"name": "vm1", "image": "cirros", "vcpus": 1, "memory_mb": 512, "disk_gb": 1,

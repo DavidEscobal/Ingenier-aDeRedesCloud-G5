@@ -5,6 +5,7 @@ import { ConfirmDialog, FINAL, formatDate, ProviderLabel, StatusBadge, usePollin
 import { TopologyViewer } from '../TopologyCanvas.jsx'
 import { sliceToFlow } from '../topology.js'
 import Assignments from './Assignments.jsx'
+import EditSlice from './EditSlice.jsx'
 
 const EVENT_LABEL = {
   ACCEPTED: 'Solicitud aceptada', STARTED: 'Inicio', OS_CREATED: 'Recurso creado', OS_PLACED: 'Ubicación de VMs',
@@ -30,6 +31,7 @@ export default function SliceDetail({ user }) {
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
   const [opening, setOpening] = useState('')
+  const [editing, setEditing] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -89,6 +91,8 @@ export default function SliceDetail({ user }) {
   if (!slice) return <p className="muted">Cargando…</p>
 
   const deletable = slice.can_manage && ['READY', 'FAILED_CLEANED', 'FAILED', 'ERROR'].includes(slice.status)
+  // R1B-I-13: por ahora la edición de slices desplegados la aplica el driver de OpenStack.
+  const editable = slice.can_manage && slice.spec && slice.provider === 'openstack' && ['READY', 'ERROR'].includes(slice.status)
   return (
     <section>
       <Link to="/slices" className="back">← {user.role === 'admin' ? 'Todos los slices' : 'Mis slices'}</Link>
@@ -97,7 +101,10 @@ export default function SliceDetail({ user }) {
           <h1>{slice.name || 'Slice'} <StatusBadge status={slice.status} /></h1>
           <p className="sub mono">{slice.id}</p>
         </div>
-        {deletable && <button className="danger" onClick={() => setConfirm(true)}>Borrar slice</button>}
+        <div className="actions">
+          {editable && !editing && <button className="ghost" onClick={() => setEditing(true)}>Editar slice</button>}
+          {deletable && <button className="danger" onClick={() => setConfirm(true)}>Borrar slice</button>}
+        </div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
 
@@ -107,6 +114,11 @@ export default function SliceDetail({ user }) {
         <div><dt>Dueño</dt><dd>{slice.owner}</dd></div>
         <div><dt>Creado</dt><dd>{formatDate(slice.created_at)}</dd></div>
       </dl>
+
+      {editing && editable && (
+        <EditSlice slice={slice} onClose={() => setEditing(false)}
+                   onSaved={() => { setEditing(false); load() }} />
+      )}
 
       {slice.vms?.length > 0 && slice.status !== 'DELETED' && (
         <>

@@ -937,6 +937,19 @@
             "type": "boolean",
             "title": "Can Manage",
             "default": false
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec",
+            "description": "Especificación vigente sin credenciales (solo dueño o admin), base para editar el slice desplegado"
           }
         },
         "type": "object",

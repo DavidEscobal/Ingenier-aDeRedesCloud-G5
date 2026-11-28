@@ -74,6 +74,10 @@ export const Api = {
   // Monitoreo (D-13) y recursos (R4-I-01)
   monitoringState: (provider) => api('/v1/monitoring/state' + (provider ? '?provider=' + provider : '')),
   monitoringHistory: (host, minutes = 60) => api(`/v1/monitoring/history?host=${encodeURIComponent(host)}&minutes=${minutes}`),
+  // Editar un slice desplegado (R1B-I-13): spec completa nueva; nombre, proveedor y credenciales se conservan.
+  updateSlice: (id, spec, zone) => api('/v1/slices/' + id, {
+    method: 'PUT', idempotent: true, body: { spec, ...(zone ? { zone } : {}) },
+  }),
   deleteSlice: (id) => api('/v1/slices/' + id, { method: 'DELETE', idempotent: true }),
   console: (id, vm) => api(`/v1/slices/${id}/vms/${vm}/console`, { method: 'POST' }),
   assignments: (id) => api(`/v1/slices/${id}/assignments`),
