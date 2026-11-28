@@ -576,6 +576,70 @@
             "description": "Repetir la misma clave y cuerpo tras timeout. Otra petición con la clave devuelve 409."
           }
         ]
+      },
+      "put": {
+        "summary": "Editar un slice desplegado: agregar o quitar VMs y enlaces, o cambiar reglas (OpenStack per_link)",
+        "operationId": "put_v1_slices_slice_id",
+        "responses": {
+          "202": {
+            "description": "Resultado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 validación, 401 identidad, 403 permiso, 404 recurso, 409 conflicto, 413 límite, 503 infraestructura",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "slice_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            },
+            "description": "Repetir la misma clave y cuerpo tras timeout. Otra petición con la clave devuelve 409."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/SliceRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/OpenStackSliceRequest"
+                  }
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "/v1/slices/{slice_id}/reconcile": {

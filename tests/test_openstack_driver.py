@@ -216,6 +216,52 @@ class OpenStackDriverTests(OpenStackFixture):
         undone = sorted(node for node, action, _ in self.app.backend.calls if action == 'vlan_unscope')
         self.assertEqual(undone, ['ovs2', 'worker1', 'worker2'])
 
+    def test_edit_deployed_slice_adds_and_removes_vms_and_links(self):
+        # R1B-I-13: quitar vm3 y su enlace; agregar vm4 colgada de vm2 (NIC nueva en caliente en una VM existente).
+        self.cfg['central_fabric'] = {'openstack': {'name': 'ovs2', 'role': 'switch', 'segment_range': [501, 510],
+                                                    'circuits': []}}
+        self.cfg['openstack'].update(network_model='per_link', broadcast_scope=True,
+                                     computes={'worker1': {'host': '10.0.0.1'}, 'worker2': {'host': '10.0.0.2'}})
+        spec = copy.deepcopy(LINEAL)
+        for vm, host in zip(spec['vms'], ('worker1', 'worker1', 'worker2')):
+            vm['host'] = host
+        row = self.run_job(self.store.create('profesor', 'os-edit-0001', validate(spec, self.cfg)))
+        self.assertEqual(row['status'], 'READY')
+        servers = lambda: {s['name'].rsplit('-', 1)[-1]: s for s in self.cloud.servers.values()}
+        vm2_ports = len(servers()['vm2']['ports'])
+
+        edited = copy.deepcopy(spec)
+        edited['networks'] = [spec['networks'][0], {'name': 'link3', 'cidr': '192.168.13.0/28'}]
+        edited['vms'] = [edited['vms'][0], edited['vms'][1],
+                         {'name': 'vm4', 'image': 'cirros', 'vcpus': 1, 'memory_mb': 512, 'disk_gb': 1,
+                          'host': 'worker2', 'nics': [{'network': 'link3'}]}]
+        edited['vms'][1]['nics'] = [{'network': 'link1'}, {'network': 'link3'}]
+        job = self.store.update(row['id'], 'profesor', False, 'os-edit-0002', validate(edited, self.cfg))
+        self.assertEqual(self.store.get_slice(row['id'])['status'], 'UPDATING')
+        self.app.engine.process_one()
+        row = self.store.get_slice(row['id'])
+        self.assertEqual(row['status'], 'READY', self.store.rows('SELECT * FROM events'))
+        now = servers()
+        self.assertEqual(sorted(now), ['vm1', 'vm2', 'vm4'])
+        self.assertEqual(len(now['vm2']['ports']), vm2_ports)            # perdió link2 y ganó link3
+        names = {self.cloud.ports[p]['name'] for p in now['vm2']['ports']}
+        self.assertTrue(any(n.endswith('vm2.link3') for n in names) and not any(n.endswith('vm2.link2') for n in names))
+        self.assertEqual(sorted(n['name'].rsplit('-', 1)[-1] for n in self.cloud.networks.values()), ['link1', 'link3'])
+        self.assertFalse([p for p in self.cloud.ports.values() if p['name'].endswith(('vm3.link2', 'vm2.link2'))])
+        events = [e['event'] for e in self.store.rows('SELECT event FROM events WHERE slice_id=?', (row['id'],))]
+        self.assertIn('OS_NIC_ATTACHED', events)
+        self.assertIn('OS_PARALLEL', events)
+        self.assertEqual(job['action'], 'update')
+
+        bigger = copy.deepcopy(edited)
+        bigger['vms'][0]['vcpus'] = 2
+        with self.assertRaises(Fault):
+            self.store.update(row['id'], 'profesor', False, 'os-edit-0003', validate(bigger, self.cfg))
+        self.store.mutate(row['id'], 'profesor', True, 'os-edit-del', 'delete')
+        self.app.engine.process_one()
+        self.assertEqual(self.store.get_slice(row['id'])['status'], 'DELETED')
+        self.assertEqual(self.counts(), (1, 0, 0, 0, 0))   # solo queda el proyecto de administración del fake
+
     def test_per_link_aliases_remote_neighbor_macs_on_the_switch_vm_compute(self):
         # Caso D: vm1 y vm3 en worker1, la VM switch vm2 sola en worker2.
         self.cfg['central_fabric'] = {'openstack': {'name': 'ovs2', 'role': 'switch', 'segment_range': [501, 510],

@@ -124,6 +124,31 @@ class Store:
             db.execute('UPDATE slices SET status=? WHERE id=?', ({'delete': 'DELETING', 'reconcile': 'RECONCILING', 'stop': 'STOPPING', 'start': 'STARTING'}[action], sid))
             return self._job(db, sid, owner, key, value, action)
 
+    def update(self, sid, owner, admin, key, spec):
+        """Edición de un slice desplegado: nuevo plan con el mismo id; el driver aplica las diferencias."""
+        value = {'action': 'update', 'slice_id': sid, 'spec': spec}
+        with self.tx() as db:
+            existing = self._existing(db, owner, key, value)
+            if existing:
+                return existing
+            row = db.execute('SELECT * FROM slices WHERE id=?', (sid,)).fetchone()
+            require(row and (admin or row['owner'] == owner), 'Slice inexistente', 404)
+            active = db.execute("SELECT 1 FROM jobs WHERE slice_id=? AND status IN ('PENDING','RUNNING')", (sid,)).fetchone()
+            require(not active, 'El slice tiene una operación activa', 409)
+            require(row['reserved'] and row['status'] in ('READY', 'ERROR'), 'Solo se editan slices READY', 409)
+            provider = provider_of(spec)
+            require(provider == row['provider'], 'No se puede cambiar el proveedor de un slice desplegado', 409)
+            driver = self.drivers[provider]
+            require(driver.supports_update, 'Editar slices desplegados aún no está disponible en ' + provider, 409)
+            old = json.loads(row['plan'])
+            driver.check_update(old, spec)
+            plan = json.loads(canonical(spec))
+            plan['id'] = sid
+            driver.reserve(db, sid, plan)
+            db.execute('UPDATE slices SET spec=?,plan=?,status=? WHERE id=?',
+                       (canonical(spec), canonical(plan), 'UPDATING', sid))
+            return self._job(db, sid, owner, key, value, 'update')
+
     def release(self, sid, status):
         with self.tx() as db:
             for table in ('allocations', 'leases', 'link_svids', 'ports', 'fabric_leases'):

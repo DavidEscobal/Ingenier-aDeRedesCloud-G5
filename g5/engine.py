@@ -46,6 +46,11 @@ class Engine:
                 self.driver(plan).stop(plan, self.context(plan, jid))
                 self.store.status(sid, 'STOPPED')
                 self.store.event(sid, jid, 'STOPPED', 'Discos, redes y reservas conservados')
+            elif job['action'] == 'update':
+                self.store.status(sid, 'DEPLOYING')
+                detail = self.driver(plan).update(plan, self.context(plan, jid))
+                self.store.status(sid, 'READY')
+                self.store.event(sid, jid, 'READY', detail)
             else:
                 self.store.status(sid, 'DEPLOYING')
                 self.deploy(plan, jid)

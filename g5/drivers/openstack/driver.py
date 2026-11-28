@@ -294,8 +294,8 @@ class OpenStackDriver(ProviderDriver):
             fabric.reserve(self.cfg, db, sid, plan, 'openstack')
         short = sid[:8]
         name = plan['name']
-        in_use = db.execute("SELECT 1 FROM slices WHERE provider='openstack' AND reserved=1 "
-                            "AND json_extract(plan, '$.project_name')=?", (name,)).fetchone()
+        in_use = db.execute("SELECT 1 FROM slices WHERE provider='openstack' AND reserved=1 AND id<>? "
+                            "AND json_extract(plan, '$.project_name')=?", (sid, name)).fetchone()
         require(not in_use, 'Ya existe un proyecto OpenStack con ese nombre', 409)
         plan['project_name'] = name
         plan['project_marker'] = 'G5 slice id=' + sid
@@ -371,6 +371,81 @@ class OpenStackDriver(ProviderDriver):
             if found:
                 self.backend.call(host, 'mac_alias', sid=ctx.sid, macs=sorted(found))
                 ctx.event('OS_MAC_ALIAS', '%s: %d MAC de vecinas remotas' % (host, len(found)))
+
+    # ---- edición de un slice desplegado (R1B-I-13) ----------------------------------------------------
+    supports_update = True
+    FIXED = ('image', 'vcpus', 'memory_mb', 'disk_gb', 'host', 'zone', 'internet', 'ovs_bridge')
+
+    def check_update(self, old_plan, spec):
+        """Se pueden agregar y quitar VMs y enlaces, y cambiar reglas. Una VM existente conserva su capacidad,
+        imagen, servidor, salida a Internet y rol de switch (cambiarlos exige recrearla: quitarla y agregarla)."""
+        require(self.per_link, 'Editar slices desplegados requiere network_model per_link', 409)
+        require(spec['name'] == old_plan['name'], 'No se puede cambiar el nombre de un slice desplegado', 409)
+        require(spec.get('guest') == old_plan.get('guest'), 'Las credenciales de las VMs no se cambian al editar', 409)
+        old_vms = {vm['name']: vm for vm in old_plan['vms']}
+        for vm in spec['vms']:
+            before = old_vms.get(vm['name'])
+            if before:
+                changed = [f for f in self.FIXED if vm.get(f) != before.get(f) and not (f == 'host' and not vm.get(f))]
+                require(not changed, 'La VM %s ya existe: no se puede cambiar %s (quítela y agréguela con otro nombre)'
+                        % (vm['name'], ', '.join(changed)), 409)
+        old_nets = {n['name']: n for n in old_plan['networks']}
+        for net in spec['networks']:
+            if net['name'] in old_nets:
+                require(net.get('cidr') == old_nets[net['name']].get('cidr'),
+                        'El enlace %s ya existe: no se puede cambiar su subred' % net['name'], 409)
+
+    def expected(self, plan):
+        """Claves del diario que el plan necesita, por tipo de recurso."""
+        inet = '..inet' if 'project_marker' in plan else '.inet'
+        keys = {'server': {vm['name'] for vm in plan['vms']},
+                'port': {'%s.%s' % (vm['name'], nic['network']) for vm in plan['vms'] for nic in vm['nics']} |
+                        {vm['name'] + inet for vm in plan['vms'] if vm.get('internet')},
+                'network': {n['name'] for n in plan['networks']},
+                'security_group': {'rules-' + vm['name'] for vm in plan['vms'] if 'inbound_rules' in vm} |
+                                  {'filtered' if 'inbound_rules' in vm else 'internet' for vm in plan['vms'] if vm.get('internet')}}
+        keys['subnet'] = keys['network']
+        return keys
+
+    def prune(self, plan, ctx, kinds):
+        """Borra los recursos del diario que el plan ya no usa (en el orden de DELETE_ORDER)."""
+        keys = self.expected(plan)
+        journal = [r for r in ctx.store.resources(ctx.sid) if r['status'] != 'DELETED' and r['kind'] in kinds
+                   and r['name'] not in keys[r['kind']]]
+        servers = {r['name']: r['external_id'] for r in ctx.store.resources(ctx.sid)
+                   if r['kind'] == 'server' and r['status'] != 'DELETED'}
+        paths = {'server': ('compute', '/servers/'), 'port': ('network', '/v2.0/ports/'),
+                 'security_group': ('network', '/v2.0/security-groups/'),
+                 'subnet': ('network', '/v2.0/subnets/'), 'network': ('network', '/v2.0/networks/')}
+        for kind in DELETE_ORDER:
+            for row in (r for r in journal if r['kind'] == kind):
+                rid = row['external_id']
+                if rid and kind == 'port':
+                    owner = servers.get(row['name'].split('.', 1)[0])
+                    if owner and row['name'].split('.', 1)[0] in keys['server']:
+                        try:   # la VM sigue: primero se desconecta la NIC en Nova
+                            self.call('DELETE', 'compute', '/servers/%s/os-interface/%s' % (owner, rid))
+                        except OpenStackError as exc:
+                            if exc.status != 404:
+                                raise
+                if rid:
+                    service, path = paths[kind]
+                    try:
+                        self.call('DELETE', service, path + rid)
+                    except OpenStackError as exc:
+                        if exc.status != 404:
+                            raise
+                    if kind == 'server':
+                        self.wait_gone(ctx, rid)
+                ctx.store.resource_set(ctx.sid, kind, row['name'], 'DELETED')
+                ctx.event('OS_DELETED', '%s %s' % (kind, row['name']))
+
+    def update(self, plan, ctx):
+        self.unscope(plan)   # el límite de broadcasts y los alias se recalculan con la ubicación nueva
+        self.prune(plan, ctx, ('server', 'port'))
+        detail = self.deploy(plan, ctx, update=True)
+        self.prune(plan, ctx, ('security_group', 'subnet', 'network'))
+        return 'Edición aplicada. ' + detail
 
     def unscope(self, plan):
         if self.per_link and self.os_cfg.get('broadcast_scope'):
@@ -452,7 +527,7 @@ class OpenStackDriver(ProviderDriver):
             ctx.wait(self.os_cfg.get('poll_interval', 2))
 
     # ---- despliegue -----------------------------------------------------------------------
-    def deploy(self, plan, ctx):
+    def deploy(self, plan, ctx, update=False):
         admin = self.session.user()
         domain = self.domain_id()
         def lookup():
@@ -573,6 +648,14 @@ class OpenStackDriver(ProviderDriver):
                 port = self.ensure(ctx, 'port', '%s.%s' % (vm['name'], nic['network']),
                                    lambda: self.find('network', '/v2.0/ports', 'ports', pid, name=nic['os_name'], network_id=net_id),
                                    lambda: self.call('POST', 'network', '/v2.0/ports', body, pid)['port'])
+                if update:   # una VM existente pudo ganar o perder sus reglas: el puerto adopta las del plan nuevo
+                    want = body['port']
+                    now = (bool(port.get('port_security_enabled')), sorted(port.get('security_groups') or []))
+                    if now != (want['port_security_enabled'], sorted(want.get('security_groups', []))):
+                        port = self.call('PUT', 'network', '/v2.0/ports/' + port['id'], {'port': {
+                            'port_security_enabled': want['port_security_enabled'],
+                            'security_groups': want.get('security_groups', []),
+                            'allowed_address_pairs': want.get('allowed_address_pairs', [])}}, pid)['port']
                 ports.append({'port': port['id']})
                 if port.get('mac_address'):
                     macs[vm['name'], nic['network']] = port['mac_address'].lower()
@@ -598,14 +681,26 @@ class OpenStackDriver(ProviderDriver):
             if current['status'] == 'SHUTOFF':  # 'start' reutiliza deploy sobre VMs detenidas
                 self.call('POST', 'compute', '/servers/%s/action' % created['id'], {'os-start': None}, pid)
             active = self.wait_server(ctx, created['id'], pid, 'ACTIVE')
+            if update:   # enlaces nuevos de una VM que ya existía: se conectan en caliente
+                attached = {i['port_id'] for i in self.call('GET', 'compute', '/servers/%s/os-interface' % created['id'],
+                                                            project_id=pid)['interfaceAttachments']}
+                for item in ports:
+                    if item['port'] not in attached:
+                        self.call('POST', 'compute', '/servers/%s/os-interface' % created['id'],
+                                  {'interfaceAttachment': {'port_id': item['port']}}, pid)
+                        ctx.event('OS_NIC_ATTACHED', '%s: NIC nueva (configurarla dentro de la VM)' % vm['name'])
             ctx.store.resource_set(ctx.sid, 'server', vm['name'], 'ACTIVE')
             placed[vm['name']] = active.get('OS-EXT-SRV-ATTR:host', '?')
             if plan.get('fabric'):
                 require(placed[vm['name']] == vm['host'], 'Nova ubicó la VM fuera del circuito reservado', 503)
         placed, macs = {}, {}
+        started = time.monotonic()
         self.parallel([lambda vm=vm: server(vm) for vm in plan['vms']])
         detail = ', '.join('%s@%s' % (k, placed[k]) for k in sorted(placed))
         ctx.event('OS_PLACED', detail)
+        # R3-I-04: las VMs se crean en paralelo (hasta parallel_servers a la vez).
+        ctx.event('OS_PARALLEL', '%d VMs en %.1f s, hasta %d en paralelo' % (
+            len(plan['vms']), time.monotonic() - started, self.os_cfg.get('parallel_servers', 3)))
         if self.per_link and self.os_cfg.get('broadcast_scope'):
             self.scope(ctx, plan, placed, subnets, macs)
         return 'Instancias ACTIVE en Nova: ' + detail

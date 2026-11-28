@@ -244,6 +244,9 @@ class FakeCloud:
             return 201, {kind: item}
         if method == 'GET' and len(rest) == 2:
             return (200, {kind: table[rest[1]]}) if rest[1] in table else (404, {'NeutronError': {'message': 'no existe'}})
+        if method == 'PUT' and len(rest) == 2 and rest[1] in table:
+            table[rest[1]].update(body[kind])
+            return 200, {kind: table[rest[1]]}
         if method == 'DELETE':
             rid = rest[1]
             if rid not in table:
@@ -325,12 +328,25 @@ class FakeCloud:
                 if s['status'] == 'ERROR':
                     view['fault'] = {'message': 'No valid host was found'}
                 return 200, {'server': view}
-            if method == 'DELETE':
+            if method == 'DELETE' and len(rest) == 2:
                 for p in s['ports']:
                     if p in self.ports:
                         self.ports[p]['device_id'] = ''
                 del self.servers[rest[1]]
                 return 204, None
+            if rest[2:] == ['os-interface'] and method == 'GET':
+                return 200, {'interfaceAttachments': [{'port_id': p} for p in s['ports']]}
+            if rest[2:] == ['os-interface'] and method == 'POST':
+                port = body['interfaceAttachment']['port_id']
+                s['ports'].append(port)
+                self.ports[port]['device_id'] = s['id']
+                return 200, {'interfaceAttachment': {'port_id': port}}
+            if len(rest) == 4 and rest[2] == 'os-interface' and method == 'DELETE':
+                if rest[3] not in s['ports']:
+                    return 404, {'itemNotFound': {'message': 'interfaz'}}
+                s['ports'].remove(rest[3])
+                self.ports[rest[3]]['device_id'] = ''
+                return 202, None
             if rest[2:] == ['action']:
                 s['status'] = 'SHUTOFF' if 'os-stop' in body else 'ACTIVE'
                 return 202, None

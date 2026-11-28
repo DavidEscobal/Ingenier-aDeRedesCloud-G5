@@ -178,6 +178,13 @@ class Application:
                 return 200, row
             if method == 'DELETE' and not sub:
                 return 202, s.mutate(sid, owner, admin, key, 'delete')
+            if method == 'PUT' and not sub:   # editar un slice desplegado (R1B-I-13)
+                require(not needs_adapter(body), 'Editar slices desplegados aún no está disponible en Linux', 409)
+                spec = validate(body, self.config)
+                s.drivers[provider_of(spec)].preflight(spec)
+                job = s.update(sid, owner, admin, key, spec)
+                s.event(sid, job['id'], 'ACCEPTED', owner + ' (edición)')
+                return 202, job
             if method == 'POST' and sub in ('reconcile', 'start', 'stop'):
                 fields(body, ())
                 return 202, s.mutate(sid, owner, admin, key, sub)

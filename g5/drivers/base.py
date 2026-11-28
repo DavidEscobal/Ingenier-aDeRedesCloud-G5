@@ -53,3 +53,14 @@ class ProviderDriver:
 
     def stop(self, plan, ctx):
         raise NotImplementedError
+
+    # Edición de un slice desplegado (R1B-I-13): solo los drivers que la implementan.
+    supports_update = False
+
+    def check_update(self, old_plan, spec):
+        """Rechaza (sin efectos) los cambios que el driver no sabe aplicar sobre recursos existentes."""
+        raise NotImplementedError
+
+    def update(self, plan, ctx):
+        """Lleva los recursos existentes al plan nuevo: quita lo que sobra y crea lo que falta."""
+        raise NotImplementedError
