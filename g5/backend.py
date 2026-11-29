@@ -24,6 +24,9 @@ def add_edge(nodes, config):
     if config.get('edge'):
         require(config['edge']['name'] not in nodes, 'Nombre de la puerta duplicado')
         nodes[config['edge']['name']] = dict(config['edge'], role='edge')
+    if config.get('linux_switch'):  # ovs1: solo limita las VLAN de cada puerto (EX2-R5-I-06 en Linux)
+        require(config['linux_switch']['name'] not in nodes, 'Nombre del switch Linux duplicado')
+        nodes[config['linux_switch']['name']] = dict(config['linux_switch'], role='switch')
 
 
 class SSHBackend:

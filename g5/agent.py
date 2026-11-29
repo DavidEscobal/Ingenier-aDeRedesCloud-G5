@@ -806,6 +806,9 @@ class Agent:
 
     def scope_port(self, key):
         """Puerto físico de un ámbito: en el OVS central, el uplink del servidor `key`; en un servidor, su NIC de datos."""
+        if self.cfg.get('scope_ports'):   # ovs1 (Linux): puerto de cada servidor y de los enlaces que no son de VMs
+            ensure(key in self.cfg['scope_ports'], 'Ámbito sin puerto en el switch: ' + str(key))
+            return self.cfg['scope_ports'][key]
         if self.cfg['role'] == 'switch':
             ports = {s['uplink'] for s in self.cfg.get('circuits', []) if s['host'] == key}
             ensure(len(ports) == 1, 'Servidor sin uplink en el switch: ' + str(key))
@@ -930,7 +933,10 @@ class Agent:
         targets = [ipaddress.ip_network(t) for t in self.cfg['targets']]
         clean, ports = [], set()
         for f in forwards:
-            ensure(isinstance(f, dict) and set(f) == {'protocol', 'port', 'to_ip', 'to_port', 'sources'}, 'Reenvío inválido')
+            # masquerade (opcional, por defecto sí): sin él, el destino debe responder por este gateway (server4).
+            ensure(isinstance(f, dict) and {'protocol', 'port', 'to_ip', 'to_port', 'sources'} <= set(f) <=
+                   {'protocol', 'port', 'to_ip', 'to_port', 'sources', 'masquerade'} and
+                   type(f.get('masquerade', True)) is bool, 'Reenvío inválido')
             ensure(f['protocol'] in ('tcp', 'udp'), 'Protocolo TCP o UDP requerido')
             ensure(type(f['port']) is int and low <= f['port'] <= high, 'Puerto fuera del rango de la puerta')
             ensure(type(f['to_port']) is int and 1 <= f['to_port'] <= 65535, 'Puerto de destino inválido')
@@ -980,7 +986,7 @@ class Agent:
                 for src in f['sources']:
                     rules['G5EDGE'].append(['-s', src, '-p', p, '--dport', str(f['port']), '-j', 'DNAT',
                                             '--to-destination', ':'.join(dest)])
-                if self.cfg.get('masquerade', True):  # la respuesta de la VM vuelve por el gateway
+                if self.cfg.get('masquerade', True) and f.get('masquerade', True):  # la respuesta vuelve por el gateway
                     rules['G5EDGE-S'].append(['-d', dest[0], '-p', p, '--dport', dest[1], '-m', 'conntrack',
                                               '--ctstate', 'DNAT', '-j', 'MASQUERADE'])
                 rules['G5EDGE-F'].append(['-d', dest[0], '-p', p, '--dport', dest[1], '-m', 'conntrack',
@@ -1848,8 +1854,9 @@ class Agent:
     def delete(self, sid, **_):
         path = self.manifest_path(sid)
         atomic(self.root / 'tombstones' / (sid + '.json'), {'deleting_at': time.time()})
-        if self.cfg['role'] == 'worker':   # alias de MAC de una VM switch (caso D en Linux), si lo hubo
+        if self.cfg['role'] == 'worker':   # alias de MAC de una VM switch (caso D en Linux) y VLAN retiradas del uplink
             self.mac_unalias(sid)
+            self.vlan_unscope(sid)
         if not path.exists():
             self.fabric_delete(sid)
             # Reintento tras corte entre retirar manifiesto y GC: mantener bases usadas.

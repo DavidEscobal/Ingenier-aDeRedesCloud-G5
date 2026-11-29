@@ -575,6 +575,23 @@ class AgentTests(Fixture):
                     agent.edge_publish(other, [bad])
             self.assertEqual(agent.edge_unpublish(sid), {'removed': 1})
             self.assertNotIn('DNAT', restores[-2])          # cadenas vacías: el acceso quedó cerrado
+            # Linux: hacia server4 sin enmascarar (filtra por el origen real y responde por el gateway)
+            linux = dict(forward, to_ip='10.60.9.4', to_port=20000, masquerade=False)
+            agent.edge_publish(other, [linux])
+            self.assertIn('--to-destination 10.60.9.4:20000', restores[-2])
+            self.assertNotIn('MASQUERADE', restores[-2])
+            with self.assertRaises(AgentError):
+                agent.edge_publish(other, [dict(linux, masquerade='no')])
+            agent.edge_unpublish(other)
+        agent.cfg.update(role='switch', scope_ports={'server1': 'ens4'})
+        self.assertEqual(agent.scope_port('server1'), 'ens4')
+        with self.assertRaises(AgentError):
+            agent.scope_port('server9')
+        agent.cfg.update(role='edge')
+        del agent.cfg['scope_ports']
+        with mock.patch('g5.agent.output', side_effect=fake), write, \
+                mock.patch('g5.agent.run', return_value=(1, '')), mock.patch.object(Agent, 'ip_forward', return_value=True):
+            self.assertEqual(agent.edge_unpublish(sid), {'removed': 0})
             self.assertEqual(agent.edge_unpublish(sid), {'removed': 0})
         with mock.patch.object(Agent, 'ip_forward', return_value=False), write:
             with self.assertRaises(AgentError):            # no se cambia la configuración del gateway
@@ -597,6 +614,47 @@ class AgentTests(Fixture):
         self.app.engine.process_one()
         actions = [a for n, a, _ in self.backend.calls if n == self.cfg['gateway']['name'] and a.startswith('gateway')]
         self.assertEqual(actions[-1], 'gateway_data')
+
+    def test_linux_dot1q_scopes_ovs1_and_publishes_ssh_on_the_group_gateway(self):
+        # R5-I-06 y R5-I-05 en Linux: ovs1 solo lleva la VLAN del enlace a server1, server2 y server4 (puerta del
+        # slice); el SSH publicado en server4 queda además en el gateway del grupo, sin enmascarar el origen.
+        self.cfg['transport'] = 'dot1q'
+        self.cfg['linux_switch'] = {'name': 'ovs1', 'host': '10.20.11.245', 'ssh_port': 5815,
+                                    'ports': {'server1': 'ens4', 'server2': 'ens5', 'server3': 'ens6',
+                                              'server4': 'ens7', 'mplink1': 'ens8', 'gateway': 'ens9'}}
+        self.cfg['edge'] = {'name': 'gateway', 'host': '10.20.11.245', 'public_ip': '10.20.11.245', 'port_range': [2200, 2201]}
+        job = self.create(); self.app.engine.process_one()
+        row = self.store.get_slice(job['slice_id'])
+        self.assertEqual(row['status'], 'READY', self.store.rows('SELECT * FROM events'))
+        svid = row['plan']['networks'][0]['svid']
+        calls = [(n, a, p) for n, a, p in self.backend.calls]
+        [scope] = [p for n, a, p in calls if n == 'ovs1' and a == 'vlan_scope']
+        self.assertEqual(scope['blocked'], {'server3': [svid], 'mplink1': [svid], 'gateway': [svid]})
+        self.assertFalse([1 for n, a, _ in calls if a == 'vlan_scope' and n.startswith('server')])  # enlace compartido
+        [publish] = [p for n, a, p in calls if n == 'gateway' and a == 'edge_publish']
+        pub = row['plan']['publications'][0]
+        self.assertEqual(publish['forwards'], [{'protocol': 'tcp', 'port': 2200, 'to_ip': self.cfg['gateway']['external_ip'],
+                                                'to_port': pub['external_port'], 'sources': pub['allowed_sources'],
+                                                'masquerade': False}])
+        events = self.store.rows("SELECT detail FROM events WHERE slice_id=? AND event IN ('SSH','SCOPE')", (job['slice_id'],))
+        self.assertTrue(any(e['detail'].startswith('vm1 → 10.20.11.245:2200') for e in events))
+        self.store.mutate(job['slice_id'], 'profesor', True, 'linux-del', 'delete'); self.app.engine.process_one()
+        actions = [(n, a) for n, a, _ in self.backend.calls]
+        self.assertIn(('gateway', 'edge_unpublish'), actions)
+        self.assertIn(('ovs1', 'vlan_unscope'), actions)
+        self.assertFalse(self.store.rows("SELECT * FROM ports WHERE protocol='edge/tcp'"))
+
+        # Enlace con todas sus VMs en un servidor: no sale de su br-int (uplink) ni llega a otro puerto de ovs1.
+        from g5.drivers.linux import LinuxDriver
+        driver = LinuxDriver(self.cfg)
+        plan = {'networks': [{'name': 'l1', 'svid': 1000}, {'name': 'l2', 'svid': 1001}],
+                'vms': [{'name': 'a', 'worker': 'server1', 'nics': [{'network': 'l1'}, {'network': 'l2'}]},
+                        {'name': 'b', 'worker': 'server1', 'nics': [{'network': 'l1'}]},
+                        {'name': 'c', 'worker': 'server2', 'nics': [{'network': 'l2'}]}]}
+        switch, uplinks = driver.scope_plan(plan)
+        self.assertEqual(uplinks, {'server1': [1000]})
+        self.assertEqual(switch['server1'], [1000])
+        self.assertEqual(switch['server3'], [1000, 1001])
 
     def test_linux_switch_vm_gets_mac_alias_for_remote_neighbors_on_its_server(self):
         # MS-32: vm1 (server1) - vm2 switch (server2) - vm3 (server3); el alias va en server2 para vm1 y vm3.

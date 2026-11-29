@@ -217,6 +217,7 @@ class LinuxDriver(ProviderDriver):
             require(not db.execute('SELECT 1 FROM ports WHERE protocol=? AND port=?', (pub['protocol'], pub['external_port'])).fetchone(),
                     'Puerto externo reservado', 409)
             db.execute('INSERT INTO ports VALUES(?,?,?)', (pub['protocol'], pub['external_port'], sid))
+        self.reserve_edge(db, sid, plan)
         db.execute('INSERT INTO leases VALUES(?,?,?)', (svid, sid, slot))
         self.plan_transport(plan)
         if self.cfg.get('central_fabric', {}).get('linux'):
@@ -226,6 +227,66 @@ class LinuxDriver(ProviderDriver):
             fabric.reserve(self.cfg, db, sid, plan, 'linux')
         for link_svid in svids[1:]:
             db.execute('INSERT INTO link_svids VALUES(?,?)', (link_svid, sid))
+
+    # ---- acceso desde fuera por la puerta del grupo (EX2-R5-I-05, igual que OpenStack) ----------------------------
+    def reserve_edge(self, db, sid, plan):
+        """Cada SSH publicado en server4 (<external_ip>:<external_port>) recibe además un puerto en el gateway del
+        grupo, que es la IP visible desde la VPN: 10.20.11.245:22xx -> server4 -> VM:22."""
+        edge = self.cfg.get('edge')
+        if not edge:
+            return
+        used = {r[0] for r in db.execute("SELECT port FROM ports WHERE protocol='edge/tcp'")}
+        low, high = edge['port_range']
+        for pub in plan['publications']:
+            if pub['protocol'] != 'tcp' or pub['guest_port'] != 22:
+                continue
+            port = next((p for p in range(low, high + 1) if p not in used), None)
+            require(port is not None, 'Sin puerto libre en la puerta del grupo para SSH', 409)
+            used.add(port)
+            db.execute("INSERT INTO ports VALUES('edge/tcp',?,?)", (port, sid))
+            pub['edge_port'] = port
+
+    def publish_edge(self, ctx, plan):
+        edge = self.cfg.get('edge')
+        forwards = [{'protocol': 'tcp', 'port': p['edge_port'], 'to_ip': self.cfg['gateway']['external_ip'],
+                     'to_port': p['external_port'], 'sources': p['allowed_sources'],
+                     # sin enmascarar: server4 filtra por el origen real y responde por su ruta por defecto (el gateway)
+                     'masquerade': False} for p in plan['publications'] if p.get('edge_port')]
+        if edge and forwards:
+            self.retry(edge['name'], 'edge_publish', ctx, sid=plan['id'], forwards=forwards)
+        return {p['vm']: p['edge_port'] for p in plan['publications'] if p.get('edge_port')}
+
+    # ---- límite de broadcasts (EX2-R5-I-06) ----------------------------------------------------------------------
+    def scope_plan(self, plan):
+        """VLAN que cada puerto de ovs1 y cada uplink de servidor deja de transportar para este slice.
+
+        Un enlace solo llega a los servidores con VMs en él (y a server4 si tiene subred: puerta del slice). Si
+        todo el enlace está en un servidor, no sale de su br-int. Los puertos de ovs1 que no son de servidores
+        (MPLink1, gateway) no transportan ninguna VLAN de slices."""
+        hosts = {n['name']: set() for n in plan['networks']}
+        for vm in plan['vms']:
+            for nic in vm['nics']:
+                hosts[nic['network']].add(vm['worker'])
+        for n in plan['networks']:
+            if 'cidr' in n:
+                hosts[n['name']].add(self.cfg['gateway']['name'])
+        vlan = {n['name']: n['svid'] for n in plan['networks']}
+        switch = {}
+        for key in self.cfg['linux_switch']['ports']:
+            switch[key] = sorted(vlan[n] for n, hs in hosts.items() if key not in hs or len(hs) == 1)
+        uplinks = {w: sorted(vlan[n] for n, hs in hosts.items() if hs == {w}) for w in {v['worker'] for v in plan['vms']}}
+        return switch, {w: v for w, v in uplinks.items() if v}
+
+    def scope(self, ctx, plan):
+        switch, uplinks = self.scope_plan(plan)
+        self.retry(self.cfg['linux_switch']['name'], 'vlan_scope', ctx, sid=plan['id'],
+                   blocked={k: v for k, v in switch.items() if v})
+        for worker, vlans in sorted(uplinks.items()):
+            self.retry(worker, 'vlan_scope', ctx, sid=plan['id'], blocked={'uplink': vlans})
+        reach = {}
+        for n in plan['networks']:
+            reach[n['name']] = '+'.join(sorted(k for k, v in switch.items() if n['svid'] not in v)) or 'local'
+        ctx.event('SCOPE', '; '.join('%s (VLAN %d): %s' % (n['name'], n['svid'], reach[n['name']]) for n in plan['networks']))
 
     @staticmethod
     def alias_plan(plan):
@@ -346,9 +407,16 @@ class LinuxDriver(ProviderDriver):
             for worker, macs in sorted(self.alias_plan(plan).items()):
                 self.retry(worker, 'mac_alias', ctx, sid=sid, macs=macs)
                 ctx.event('MAC_ALIAS', '%s: %d MAC de vecinas remotas' % (worker, len(macs)))
+            if self.cfg.get('linux_switch'):
+                self.scope(ctx, plan)
+        edge = self.publish_edge(ctx, plan)
         for p in plan['publications']:
             if p['protocol'] == 'tcp' and p['guest_port'] == 22:
-                ctx.event('SSH', '%s → %s:%d' % (p['vm'], self.cfg['gateway']['external_ip'], p['external_port']))
+                if p['vm'] in edge:
+                    ctx.event('SSH', '%s → %s:%d (desde %s)' % (p['vm'], self.cfg['edge']['public_ip'], edge[p['vm']],
+                                                                 ', '.join(p['allowed_sources'])))
+                else:
+                    ctx.event('SSH', '%s → %s:%d' % (p['vm'], self.cfg['gateway']['external_ip'], p['external_port']))
         ctx.event('NETWORK_READY', 'Transporte %s y política IPv4 aplicados' %
                   (plan['fabric']['switch'] if plan.get('fabric') else plan.get('transport', 'qinq')))
 
@@ -370,7 +438,11 @@ class LinuxDriver(ProviderDriver):
 
     def cleanup(self, plan, ctx):
         sid = plan['id']
+        if self.cfg.get('edge'):          # primero se cierra el acceso desde fuera (idempotente)
+            self.retry(self.cfg['edge']['name'], 'edge_unpublish', ctx, sid=sid)
         self.parallel([lambda node=node: self.retry(node, 'delete', ctx, sid=sid) for node in self.participants(plan)])
+        if self.cfg.get('linux_switch'):  # devuelve a ovs1 las VLAN que este slice retiró de sus puertos
+            self.retry(self.cfg['linux_switch']['name'], 'vlan_unscope', ctx, sid=sid)
         fabric.disconnect(self.backend, plan)
         if self.switch():
             self.retry(self.switch(), 'fabric_delete', ctx, sid=sid)
