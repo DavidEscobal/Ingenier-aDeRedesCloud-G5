@@ -22,8 +22,9 @@ COMPUTES = {'worker1': 'fa:16:3e:ac:75:6e', 'worker2': 'fa:16:3e:bc:b0:71', 'wor
 # Puerta del grupo (hostname gateway): IP visible desde la VPN, puertos propios y rangos de VMs del grupo.
 EDGE = {'name': 'gateway', 'role': 'edge', 'host': '10.20.11.245', 'public_ip': '10.20.11.245',
         'port_range': [2200, 2299], 'state_dir': '/var/lib/g5-cluster',
-        # VMs de OpenStack (10.60.10.x) y la puerta de los slices Linux en server4 (su external_ip)
-        'targets': ['10.60.9.0/24', '10.60.10.0/24', '192.168.201.4/32']}
+        # VMs de OpenStack (10.60.10.x) y la puerta de los slices Linux en server1 (su external_ip; guion Ex2 paso 2:
+        # server1 cabecera, server2-4 alojan VMs)
+        'targets': ['10.60.9.0/24', '10.60.10.0/24', '192.168.201.1/32']}
 
 COMMON = r'''set -eu
 here=$(dirname "$0")
