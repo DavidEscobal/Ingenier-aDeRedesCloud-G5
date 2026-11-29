@@ -1762,6 +1762,13 @@ class Agent:
             lines.extend(iface + ' ' + line for line in text.splitlines() if line.strip())
         return {'node': self.cfg['name'], 'stdout': '\n'.join(lines[-400:])}
 
+    def tap_attached(self, tap, ports):
+        """El TAP está en el bridge del slice, o (802.1Q con reglas) en su bridge de filtro unido por patch."""
+        if tap in ports:
+            return True
+        fbridge, _, far = self.filter_names(tap)
+        return far in ports and tap in output('ovs-vsctl', 'list-ports', fbridge, optional=True).splitlines()
+
     def inspect(self, sid, **_):
         plan = self.load(sid, allow_deleted=True); n = self.names(plan)
         result = {'node': self.cfg['name'], 'vms': {}, 'time': time.time()}
@@ -1796,7 +1803,7 @@ class Agent:
                 result['dhcp_running'] = None
         result['ok'] = result['bridge_present'] and all(v['running'] for v in result['vms'].values())
         expected_taps = [self.tap(plan, vm, i) for vm in self.local_vms(plan) for i in range(len(vm['nics']))]
-        result['ok'] = result['ok'] and all(t in result['ports'] for t in expected_taps)
+        result['ok'] = result['ok'] and all(self.tap_attached(t, result['ports']) for t in expected_taps)
         if self.cfg['role'] == 'gateway':
             result['ok'] = result['ok'] and result['namespace_present'] and result['dhcp_running'] is not False
         return result

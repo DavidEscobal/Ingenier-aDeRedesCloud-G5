@@ -611,6 +611,13 @@ class AgentTests(Fixture):
         zones = json.loads((agent.root / 'filter-zones.json').read_text())
         self.assertEqual(sorted(zones.values()), [1, 2])     # zona conntrack exclusiva por TAP
         self.assertIn('zone=1', flows[0])
+        # inspect: el TAP filtrado cuelga del bridge de filtro, no del bridge del slice (caso real del 29/11)
+        with mock.patch('g5.agent.output', side_effect=lambda *a, **k: tap if a[-1] == fbridge else ''):
+            self.assertTrue(agent.tap_attached(tap, ['g5bslice-x', far]))
+            self.assertFalse(agent.tap_attached(tap, ['g5bslice-x']))           # sin el patch hacia el slice
+            self.assertTrue(agent.tap_attached(tap, [tap]))                     # TAP directo (sin reglas)
+        with mock.patch('g5.agent.output', return_value=''):
+            self.assertFalse(agent.tap_attached(tap, [far]))                    # filtro sin el TAP
         with write:
             agent.filter_zone(tap, release=True)
         self.assertEqual(list(json.loads((agent.root / 'filter-zones.json').read_text()).values()), [2])
