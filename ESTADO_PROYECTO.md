@@ -2,6 +2,25 @@
 
 > **Leer primero en cada sesión nueva.** Última actualización del 2026-11-29.
 
+## 2026-11-29 (tarde) — Linux etapa 1: dot1q, reglas y VM switch
+
+- **Inventario Linux en g5-app** (respaldo `cluster.json.bak-antes-linux-dot1q`): datos `ens3`, gestión `ens4`,
+  transporte `dot1q`. Por ahora la salida externa de server4 es `ens4`.
+- **Agentes de server1–4:** se reinstalan desde `scripts/linux_agent_bundle.py`; el usuario ejecuta `install.sh`
+  con sudo.
+- **Evidencia:**
+  - [MS-31](docs/evidencias/F2/MS-31_linux_dot1q_y_reglas.md): VLAN por enlace y reglas entre servidores.
+  - [MS-32](docs/evidencias/F2/MS-32_linux_vm_switch_dot1q.md): VM switch en tres servidores, con alias de MAC en
+    server2.
+- **Hallazgo:**
+  - En el gateway, 172.31.255.6 (`ens6`) es la gestión de ovs1, y 172.31.255.2 (`ens7`) la de ovs2.
+  - La salida a Internet de Linux va por MPLink1 hacia el gateway, que hace NAT por `ens3`. La etapa 2 **no** debe
+    usar 172.31.255.4/30.
+- **Pendiente en Linux:**
+  - SSH desde fuera por la puerta `edge`, hacia server4;
+  - límite de broadcasts en ovs1 (R5-I-06), que requiere instalar el agente en ovs1 con autorización;
+  - zona con server2–4.
+
 ## 2026-11-29 — Acceso SSH desde fuera en OpenStack (R5-I-05)
 
 - **Resultado.** Una VM con Internet y una regla de entrada TCP 22 desde fuera del slice queda accesible en
