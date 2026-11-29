@@ -43,7 +43,8 @@ class SSHBackend:
 
     def ssh(self, node):
         cfg = self.nodes[node]
-        return ['ssh', '-T', '-i', str(Path(self.config['ssh_key']).expanduser()),
+        # Un nodo puede tener su propia llave (la puerta del grupo: llave restringida a ejecutar el agente).
+        return ['ssh', '-T', '-i', str(Path(cfg.get('ssh_key', self.config['ssh_key'])).expanduser()),
                 '-p', str(cfg.get('ssh_port', 22)), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
                 '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8',
                 '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3',

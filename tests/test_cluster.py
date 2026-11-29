@@ -797,6 +797,9 @@ class AgentTests(Fixture):
         self.assertIn('StrictHostKeyChecking=yes', argv)
         self.assertIn('BatchMode=yes', argv)
         self.assertEqual(argv[-1], 'ubuntu@10.0.10.1')
+        self.cfg['edge'] = {'name': 'gateway', 'host': '10.20.11.245', 'ssh_key': '/k/edge'}
+        argv = SSHBackend(self.cfg).ssh('gateway')
+        self.assertEqual((argv[argv.index('-i') + 1], argv[-1]), (str(Path('/k/edge')), 'ubuntu@10.20.11.245'))
 
     def test_path_traversal_rejected_by_privileged_agent(self):
         agent = self.agent()
