@@ -5,6 +5,7 @@ La especificación neutral puede traer un bloque `guest` de nivel de slice (lo a
 Solo viaja el hash SHA-512 crypt; la contraseña en claro nunca llega al platform-manager ni se guarda.
 """
 import base64
+import ipaddress
 import json
 import re
 from .model import Fault, fields, require
@@ -42,16 +43,25 @@ def is_ubuntu(image):
 MAC = re.compile(r'[0-9a-f]{2}(?::[0-9a-f]{2}){5}')
 
 
-def mtu_commands(mac, mtu):
-    """Configura por MAC el DHCP de Internet, también cuando Nova describe el circuito como estático."""
+def mtu_commands(mac, mtu, gateway=None):
+    """Configura por MAC el DHCP de Internet, también cuando Nova describe el circuito como estático.
+
+    `gateway`: ruta por defecto explícita. La red del circuito (per_link) se crea sin gateway y, si el DHCP no
+    llega a aplicarse al arrancar, Ubuntu quedaba con la IP fija sin ruta (n2, 29/11): sin Internet ni SSH."""
     require(MAC.fullmatch(mac) and type(mtu) is int and (mtu == 0 or 576 <= mtu <= 9000), 'MTU o MAC inválidos')
-    return ['python3', '-c', INTERNET_CONFIG, mac, str(mtu)]
+    if gateway is not None:
+        try:
+            gateway = str(ipaddress.IPv4Address(gateway))
+        except (ValueError, TypeError):
+            raise Fault('Gateway de Internet inválido')
+    return ['python3', '-c', INTERNET_CONFIG, mac, str(mtu)] + ([gateway] if gateway else [])
 
 
 INTERNET_CONFIG = '''
 from pathlib import Path
 import subprocess, sys, yaml
 mac, mtu = sys.argv[1], int(sys.argv[2])
+gateway = sys.argv[3] if len(sys.argv) > 3 else ''
 device = next(p.name for p in Path('/sys/class/net').iterdir() if (p / 'address').read_text().strip() == mac)
 found = False
 for path in sorted(Path('/etc/netplan').glob('*.yaml')):
@@ -62,6 +72,8 @@ for path in sorted(Path('/etc/netplan').glob('*.yaml')):
         for key in ('addresses', 'gateway4', 'routes', 'nameservers'):
             config.pop(key, None)
         config['dhcp4'] = True
+        if gateway:
+            config['routes'] = [{'to': 'default', 'via': gateway}]
         if mtu:
             config['mtu'] = mtu
             config.setdefault('dhcp4-overrides', {})['use-mtu'] = False
@@ -69,14 +81,19 @@ for path in sorted(Path('/etc/netplan').glob('*.yaml')):
         found = True
 if not found:
     config = {'match': {'macaddress': mac}, 'dhcp4': True}
+    if gateway:
+        config['routes'] = [{'to': 'default', 'via': gateway}]
     if mtu:
         config.update(mtu=mtu, **{'dhcp4-overrides': {'use-mtu': False}})
     path = Path('/etc/netplan/90-g5-internet.yaml')
     path.touch(mode=0o600)
     path.write_text(yaml.safe_dump({'network': {'version': 2, 'ethernets': {'g5internet': config}}}))
 subprocess.run(['netplan', 'generate'], check=True)
-subprocess.run(['networkctl', 'reload'], check=True)
-subprocess.run(['networkctl', 'reconfigure', device], check=True)
+# Temprano en el arranque networkd puede no estar listo: no se aborta, y la ruta se pone igual.
+subprocess.run(['networkctl', 'reload'], check=False)
+subprocess.run(['networkctl', 'reconfigure', device], check=False)
+if gateway:
+    subprocess.run(['ip', 'route', 'replace', 'default', 'via', gateway, 'dev', device], check=False)
 '''
 
 

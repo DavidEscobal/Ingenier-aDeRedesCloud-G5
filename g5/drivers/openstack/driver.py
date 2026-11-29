@@ -723,6 +723,7 @@ class OpenStackDriver(ProviderDriver):
 
         cidrs = {n['name']: n.get('cidr') or filler[n['name']] for n in plan['networks']}
         circuit_ips = {}
+        external_subnet = None
         if plan.get('fabric'):
             # Una red provider por NIC: br-int del compute nunca tiene dos VMs en la misma red.
             # Neutron ve subredes independientes: reservar IPs únicas en el segmento lógico completo.
@@ -797,7 +798,9 @@ class OpenStackDriver(ProviderDriver):
                 if port.get('fixed_ips'):
                     addresses[vm['name']] = port['fixed_ips'][0]['ip_address']
                 if vm.get('external_vlan') or (self.os_cfg.get('external_mtu', 1400) and port.get('mac_address')):
-                    inet_mtu = (port['mac_address'].lower(), int(self.os_cfg.get('external_mtu', 1400)))
+                    # Ubuntu: la red del circuito no tiene gateway; la ruta por defecto va explícita (29/11, n2)
+                    gateway = (external_subnet or {}).get('gateway_ip') if vm.get('external_vlan') else None
+                    inet_mtu = (port['mac_address'].lower(), int(self.os_cfg.get('external_mtu', 1400)), gateway)
             for nic in vm['nics']:
                 net_id, subnet_id = subnets[nic.get('wire_vlan', nic['network'])]
                 body = {'port': {'name': nic['os_name'], 'network_id': net_id, 'port_security_enabled': False}}

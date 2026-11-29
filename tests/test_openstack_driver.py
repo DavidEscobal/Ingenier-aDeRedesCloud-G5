@@ -589,7 +589,7 @@ class OpenStackDriverTests(OpenStackFixture):
             data = {'addresses': ['192.168.1.11/24'], 'dhcp4': False}
             path.write_text(yaml.safe_dump({'network': {'version': 2, 'ethernets': {
                 'internal': data, 'port0': {'match': {'macaddress': external_mac}, 'addresses': ['10.60.10.11/24']}}}}))
-            command = mtu_commands(external_mac, 1400)
+            command = mtu_commands(external_mac, 1400, '10.60.10.1')
             script = command[2].replace('/sys/class/net', sysnet.as_posix()).replace('/etc/netplan', netplan.as_posix())
             with mock.patch('sys.argv', ['guest'] + command[3:]), mock.patch('subprocess.run') as run:
                 exec(compile(script, 'internet-netplan', 'exec'), {})
@@ -598,7 +598,13 @@ class OpenStackDriverTests(OpenStackFixture):
             self.assertTrue(result['port0']['dhcp4'])
             self.assertNotIn('addresses', result['port0'])
             self.assertEqual(result['port0']['mtu'], 1400)
-            run.assert_called_with(['networkctl', 'reconfigure', 'ens3'], check=True)
+            # 29/11 (n2): la ruta por defecto queda explícita y se aplica ya, aunque networkd no esté listo
+            self.assertEqual(result['port0']['routes'], [{'to': 'default', 'via': '10.60.10.1'}])
+            run.assert_any_call(['networkctl', 'reconfigure', 'ens3'], check=False)
+            run.assert_called_with(['ip', 'route', 'replace', 'default', 'via', '10.60.10.1', 'dev', 'ens3'], check=False)
+        self.assertEqual(len(mtu_commands(external_mac, 1400)), 5)         # sin gateway: como antes
+        with self.assertRaises(Fault):
+            mtu_commands(external_mac, 1400, '10.60.10.999')
 
     def test_validation_is_provider_specific(self):
         spec = validate(LINEAL, self.cfg)
