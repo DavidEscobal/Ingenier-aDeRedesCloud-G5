@@ -10,9 +10,9 @@
   Linux válidos: server2–4). El resto del código era del 21/11 y su compilador descartaba las reglas y la VM switch.
 - **Corrección:** se desplegó el topology-manager completo desde el repo (c95784e). Respaldo:
   `~/g5-app-respaldo-topology-antes-c95784e.tgz`.
-- **Verificado:** con `templates/linux-switch-ssh.topology.json`, el slice mostró `MAC_ALIAS`, `SCOPE` y
-  `SSH vm2 → 10.20.11.245:2200`, y el usuario entró por SSH. Falta la misma prueba en OpenStack
-  (`templates/os-lineal-switch-ssh.topology.json`).
+- **Verificado:** regresión completa en Linux y OpenStack, con VM switch, ping y SSH desde fuera
+  ([MS-34](docs/evidencias/F2/MS-34_regresion_vm_switch_ssh_linux_openstack.md)). En OpenStack hizo falta además 1cf1563
+  (ruta por defecto explícita en la NIC de Internet de Ubuntu).
 - **Regla:** desplegar siempre un servicio completo desde el repo, nunca un solo archivo.
 
 ## 2026-11-29 (tarde) — Linux etapa 1: dot1q, reglas y VM switch
