@@ -871,9 +871,11 @@ class AgentTests(Fixture):
         gw = self.agent('gateway')
         gw.manifest_path(plan['id']).write_text(json.dumps(plan))
         commands = []
-        with mock.patch('g5.agent.output', side_effect=lambda *a, **k: commands.append(' '.join(map(str, a))) or ''),                 mock.patch('g5.agent.run', return_value=(0, '')), mock.patch.object(gw, 'owned_ovs'),                 mock.patch.object(gw, 'ensure_veth'), mock.patch.object(gw, 'ipt'), mock.patch.object(gw, 'stop_process'):
+        with mock.patch('g5.agent.output', side_effect=lambda *a, **k: commands.append(' '.join(map(str, a))) or ''),                 mock.patch('g5.agent.run', return_value=(0, '')), mock.patch.object(gw, 'owned_ovs'),                 mock.patch.object(gw, 'ensure_veth'), mock.patch.object(gw, 'ipt'), mock.patch.object(gw, 'stop_process'), \
+                mock.patch.object(gw, 'ip_forward', return_value=False):
             gw.gateway(plan['id'])
         self.assertFalse(any(' addr replace ' in c and 'lan' in c for c in commands), 'sin IP en enlaces L2')
+        self.assertIn('sysctl -w net.ipv4.ip_forward=1', commands)   # servidor que pasa a ser puerta (29/11: server1)
 
     def test_diag_ovs_is_read_only(self):
         agent = self.agent('worker'); commands = []

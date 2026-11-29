@@ -355,6 +355,8 @@ class Agent:
             for binary in ('dnsmasq', 'iptables', 'iptables-restore'):
                 if not shutil.which(binary):
                     problems.append('Falta ' + binary)
+            if not self.ip_forward():
+                problems.append('ip_forward desactivado (se activa al armar la puerta de un slice)')
         mem = {}
         for line in Path('/proc/meminfo').read_text().splitlines():
             k, v = line.split(':', 1); mem[k] = int(v.split()[0])
@@ -1591,6 +1593,10 @@ class Agent:
         if ns not in namespaces:
             output('ip', 'netns', 'add', ns)
         hostip, wanip, chains, hooks, rules = self.firewall_plan(plan)
+        # La puerta reenvía entre su NIC externa y el namespace del slice. bootstrap lo activa, pero un servidor que
+        # pasa a ser puerta después (29/11: server1) no lo tenía: el SSH publicado no llegaba a la VM.
+        if not self.ip_forward():
+            output('sysctl', '-w', 'net.ipv4.ip_forward=1')
         with self.lock('fabric'):
             self.ensure_veth(sid, n['wan'], 'g5u' + sid[:10], ns, 'wan0')
             output('ip', 'addr', 'replace', hostip + '/30', 'dev', n['wan'])
