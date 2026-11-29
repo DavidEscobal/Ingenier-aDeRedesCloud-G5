@@ -76,9 +76,9 @@ def ovs1_bundle(dest, platform_key):
         (d / f).write_bytes((ROOT / 'g5' / f).read_bytes())
     node = {'name': 'ovs1', 'role': 'switch', 'host': '172.31.255.6', 'bridge': 'ovs1', 'management_interface': 'ovs1',
             'data_ports': sorted(OVS1_PORTS.values()), 'scope_ports': OVS1_PORTS, 'state_dir': '/var/lib/g5-cluster'}
-    (d / 'node.json').write_text(json.dumps(node, indent=2) + '\n')
-    (d / 'platform.pub').write_text(' '.join(key[:2]) + '\n')
-    (d / 'install.sh').write_text(OVS1)
+    (d / 'node.json').write_text(json.dumps(node, indent=2) + '\n', newline='\n')
+    (d / 'platform.pub').write_text(' '.join(key[:2]) + '\n', newline='\n')
+    (d / 'install.sh').write_text(OVS1, newline='\n')   # LF aunque se genere en Windows
     print(d)
 
 
