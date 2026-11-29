@@ -41,7 +41,8 @@ DEFAULT_IMAGES = ["cirros"]
 
 
 # Servidores que se pueden elegir a mano por proveedor (el platform-manager vuelve a validar). Configurable.
-DEFAULT_HOSTS = {"linux": ["server1", "server2", "server3"], "openstack": ["worker1", "worker2", "worker3"]}
+# Linux: server1 es la cabecera (puerta de los slices) y server2-4 alojan VMs (guion Ex2, paso 2; MS-33 §6).
+DEFAULT_HOSTS = {"linux": ["server2", "server3", "server4"], "openstack": ["worker1", "worker2", "worker3"]}
 
 
 def hosts():
