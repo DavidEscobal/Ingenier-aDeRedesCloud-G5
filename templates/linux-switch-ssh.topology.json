@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "name": "linux-switch-ssh",
+  "cluster": "linux",
+  "description": "VM1-VM2-VM3 en Linux, una VM por servidor: vm1 server2, vm2 server4 (el de más disco), vm3 server3; server1 es la puerta. vm2 Ubuntu hace de switch OVS, con Internet y SSH desde la VPN. IPs a mano: vm1 10.100.10.1, vm3 .3.",
+  "nodes": [
+    {
+      "id": "vm1",
+      "image": "cirros-062",
+      "vcpus": 1,
+      "memory_mb": 512,
+      "disk_gb": 1,
+      "host": "server2",
+      "position": {
+        "x": 0,
+        "y": 200
+      },
+      "inbound_rules": [
+        {
+          "protocol": "icmp",
+          "cidr": "10.100.10.0/24"
+        }
+      ],
+      "outbound_rules": [
+        {
+          "protocol": "all",
+          "cidr": "0.0.0.0/0"
+        }
+      ]
+    },
+    {
+      "id": "vm2",
+      "image": "focal-server-cloudimg-amd64",
+      "vcpus": 1,
+      "memory_mb": 1024,
+      "disk_gb": 2.5,
+      "host": "server4",
+      "internet": true,
+      "ovs_bridge": true,
+      "position": {
+        "x": 340,
+        "y": 200
+      },
+      "inbound_rules": [
+        {
+          "protocol": "tcp",
+          "port_min": 22,
+          "port_max": 22,
+          "cidr": "10.8.0.0/24"
+        },
+        {
+          "protocol": "icmp",
+          "cidr": "10.100.10.0/24"
+        }
+      ],
+      "outbound_rules": [
+        {
+          "protocol": "all",
+          "cidr": "0.0.0.0/0"
+        }
+      ]
+    },
+    {
+      "id": "vm3",
+      "image": "cirros-062",
+      "vcpus": 1,
+      "memory_mb": 512,
+      "disk_gb": 1,
+      "host": "server3",
+      "position": {
+        "x": 680,
+        "y": 200
+      },
+      "inbound_rules": [
+        {
+          "protocol": "icmp",
+          "cidr": "10.100.10.0/24"
+        }
+      ],
+      "outbound_rules": [
+        {
+          "protocol": "all",
+          "cidr": "0.0.0.0/0"
+        }
+      ]
+    }
+  ],
+  "segments": [
+    {
+      "id": "l12",
+      "kind": "link",
+      "members": [
+        "vm1",
+        "vm2"
+      ],
+      "addressed": false
+    },
+    {
+      "id": "l23",
+      "kind": "link",
+      "members": [
+        "vm2",
+        "vm3"
+      ],
+      "addressed": false
+    }
+  ]
+}
