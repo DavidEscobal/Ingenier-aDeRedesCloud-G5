@@ -2,6 +2,19 @@
 
 > **Leer primero en cada sesión nueva.** Última actualización del 2026-11-29.
 
+## 2026-11-29 (noche) — Regresión del topology-manager corregida
+
+- **Síntoma:** en la VM switch Linux, `ovs-vsctl` daba «command not found». Los slices llegaban sin
+  `ovs_bridge` y sin reglas.
+- **Causa:** a las 12:51 el topology-manager de g5-app se reconstruyó copiando solo el `model.py` nuevo (servidores
+  Linux válidos: server2–4). El resto del código era del 21/11 y su compilador descartaba las reglas y la VM switch.
+- **Corrección:** se desplegó el topology-manager completo desde el repo (c95784e). Respaldo:
+  `~/g5-app-respaldo-topology-antes-c95784e.tgz`.
+- **Verificado:** con `templates/linux-switch-ssh.topology.json`, el slice mostró `MAC_ALIAS`, `SCOPE` y
+  `SSH vm2 → 10.20.11.245:2200`, y el usuario entró por SSH. Falta la misma prueba en OpenStack
+  (`templates/os-lineal-switch-ssh.topology.json`).
+- **Regla:** desplegar siempre un servicio completo desde el repo, nunca un solo archivo.
+
 ## 2026-11-29 (tarde) — Linux etapa 1: dot1q, reglas y VM switch
 
 - **Inventario Linux en g5-app** (respaldo `cluster.json.bak-antes-linux-dot1q`): datos `ens3`, gestión `ens4`,
