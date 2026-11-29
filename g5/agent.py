@@ -355,8 +355,6 @@ class Agent:
             for binary in ('dnsmasq', 'iptables', 'iptables-restore'):
                 if not shutil.which(binary):
                     problems.append('Falta ' + binary)
-            if not self.ip_forward():
-                problems.append('ip_forward desactivado (se activa al armar la puerta de un slice)')
         mem = {}
         for line in Path('/proc/meminfo').read_text().splitlines():
             k, v = line.split(':', 1); mem[k] = int(v.split()[0])
