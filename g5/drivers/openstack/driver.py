@@ -296,6 +296,7 @@ class OpenStackDriver(ProviderDriver):
             fabric.reserve(self.cfg, db, sid, plan, 'openstack')
         elif any(vm.get('internet') for vm in plan['vms']):
             self.reserve_internet(db, sid, plan)
+        self.reserve_edge(db, sid, plan)
         short = sid[:8]
         name = plan['name']
         in_use = db.execute("SELECT 1 FROM slices WHERE provider='openstack' AND reserved=1 AND id<>? "
@@ -372,6 +373,70 @@ class OpenStackDriver(ProviderDriver):
             for row in rows:
                 self.backend.call(switch, 'circuit_disconnect', sid=row['external_id'])
                 ctx.store.resource_set(ctx.sid, 'circuit', row['name'], 'DELETED')
+
+    # ---- acceso desde fuera (EX2-R5-I-05) ---------------------------------------------------------
+    @property
+    def edge(self):
+        return self.cfg.get('edge') or {}
+
+    @staticmethod
+    def ssh_sources(plan, vm):
+        """Orígenes externos de las reglas de entrada de la VM que permiten TCP 22 (los de sus propios enlaces no)."""
+        inside = [ipaddress.ip_network(n['cidr']) for n in plan['networks'] if n.get('cidr')]
+        found = set()
+        for r in vm.get('inbound_rules', []):
+            if r['protocol'] in ('tcp', 'all') and r.get('port_min', 1) <= 22 <= r.get('port_max', 65535):
+                net = ipaddress.ip_network(r['cidr'])
+                if not any(net.subnet_of(i) for i in inside):
+                    found.add(str(net))
+        return sorted(found)
+
+    def reserve_edge(self, db, sid, plan):
+        """Una VM con Internet y una regla de entrada TCP 22 desde fuera del slice queda publicada por SSH en la
+        puerta del grupo (<public_ip>:<puerto>), como en el testbed del curso (ssh -p 58xx al gateway).
+
+        Cada VM conserva su puerto al editar el slice. Puertos únicos entre slices (tabla ports, protocolo edge/tcp)."""
+        if not self.edge:
+            return
+        row = db.execute('SELECT plan FROM slices WHERE id=?', (sid,)).fetchone()
+        before = {vm['name']: vm.get('edge_ssh', {}).get('port') for vm in json.loads(row[0])['vms']} if row else {}
+        db.execute("DELETE FROM ports WHERE slice_id=? AND protocol='edge/tcp'", (sid,))
+        used = {r[0] for r in db.execute("SELECT port FROM ports WHERE protocol='edge/tcp'")}
+        low, high = self.edge['port_range']
+        for vm in plan['vms']:
+            vm.pop('edge_ssh', None)
+            sources = self.ssh_sources(plan, vm) if vm.get('internet') else []
+            if not sources:
+                continue
+            port = before.get(vm['name'])
+            if port is None or port in used or not low <= port <= high:
+                port = next((p for p in range(low, high + 1) if p not in used), None)
+            require(port is not None, 'Sin puerto libre en la puerta del grupo para SSH', 409)
+            used.add(port)
+            db.execute("INSERT INTO ports VALUES('edge/tcp',?,?)", (port, sid))
+            vm['edge_ssh'] = {'port': port, 'sources': sources}
+
+    def publish_edge(self, ctx, plan, addresses):
+        """Aplica en la puerta el conjunto completo de reenvíos del slice (o los quita si ya no hay)."""
+        if not self.edge:
+            return
+        forwards = [{'protocol': 'tcp', 'port': vm['edge_ssh']['port'], 'to_ip': addresses[vm['name']], 'to_port': 22,
+                     'sources': vm['edge_ssh']['sources']} for vm in plan['vms'] if vm.get('edge_ssh')]
+        if not forwards:
+            self.unpublish_edge(ctx)
+            return
+        ctx.store.resource_pending(ctx.sid, 'edge', 'ssh')
+        self.backend.call(self.edge['name'], 'edge_publish', sid=ctx.sid, forwards=forwards)
+        ctx.store.resource_set(ctx.sid, 'edge', 'ssh', 'CREATED', self.edge['name'])
+        for f, vm in zip(forwards, [v for v in plan['vms'] if v.get('edge_ssh')]):
+            ctx.event('SSH', '%s → %s:%d (desde %s)' % (vm['name'], self.edge['public_ip'], f['port'],
+                                                         ', '.join(f['sources'])))
+
+    def unpublish_edge(self, ctx):
+        if any(r['kind'] == 'edge' and r['status'] != 'DELETED' for r in ctx.store.resources(ctx.sid)):
+            require(self.edge, 'Falta la puerta del grupo en cluster.json para cerrar el acceso SSH', 503)
+            self.backend.call(self.edge['name'], 'edge_unpublish', sid=ctx.sid)
+            ctx.store.resource_set(ctx.sid, 'edge', 'ssh', 'DELETED')
 
     # ---- utilidades -----------------------------------------------------------------------
     @property
@@ -729,6 +794,8 @@ class OpenStackDriver(ProviderDriver):
                             any(f['ip_address'] == lease['fixed_ips'][0]['ip_address'] for f in port['fixed_ips']),
                             'El puerto de Internet no coincide con su reserva DHCP', 503)
                 ports.append({'port': port['id']})
+                if port.get('fixed_ips'):
+                    addresses[vm['name']] = port['fixed_ips'][0]['ip_address']
                 if vm.get('external_vlan') or (self.os_cfg.get('external_mtu', 1400) and port.get('mac_address')):
                     inet_mtu = (port['mac_address'].lower(), int(self.os_cfg.get('external_mtu', 1400)))
             for nic in vm['nics']:
@@ -790,7 +857,7 @@ class OpenStackDriver(ProviderDriver):
             placed[vm['name']] = active.get('OS-EXT-SRV-ATTR:host', '?')
             if plan.get('fabric'):
                 require(placed[vm['name']] == vm['host'], 'Nova ubicó la VM fuera del circuito reservado', 503)
-        placed, macs = {}, {}
+        placed, macs, addresses = {}, {}, {}
         started = time.monotonic()
         self.parallel([lambda vm=vm: server(vm) for vm in plan['vms']])
         detail = ', '.join('%s@%s' % (k, placed[k]) for k in sorted(placed))
@@ -800,6 +867,7 @@ class OpenStackDriver(ProviderDriver):
             len(plan['vms']), time.monotonic() - started, self.os_cfg.get('parallel_servers', 3)))
         if self.per_link and self.os_cfg.get('broadcast_scope'):
             self.scope(ctx, plan, placed, subnets, macs)
+        self.publish_edge(ctx, plan, addresses)
         return 'Instancias ACTIVE en Nova: ' + detail
 
     def external_access(self, ctx, plan, pid):
@@ -830,6 +898,9 @@ class OpenStackDriver(ProviderDriver):
             for r in vm[field]:
                 protocol = None if r['protocol'] == 'all' else r['protocol']
                 wanted[(direction, 'IPv4', protocol, r.get('port_min'), r.get('port_max'), r['cidr'])] = r
+        if vm.get('edge_ssh') and self.edge.get('source_ip'):
+            # La puerta enmascara el origen: la VM ve la IP interna del gateway, que ya filtró por origen.
+            wanted[('ingress', 'IPv4', 'tcp', 22, 22, self.edge['source_ip'] + '/32')] = None
         rules = self.call('GET', 'network', '/v2.0/security-group-rules?security_group_id=' + group['id'],
                           project_id=pid)['security_group_rules']
         present = set()
@@ -886,6 +957,7 @@ class OpenStackDriver(ProviderDriver):
 
     # ---- borrado ------------------------------------------------------------------------------
     def cleanup(self, plan, ctx):
+        self.unpublish_edge(ctx)   # primero se cierra el acceso desde fuera
         journal = {(r['kind'], r['name']): r for r in ctx.store.resources(ctx.sid)}
         project = journal.get(('project', plan['project_name']))
         pid = project and project['external_id']

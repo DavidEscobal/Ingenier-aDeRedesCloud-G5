@@ -542,6 +542,47 @@ class AgentTests(Fixture):
         with self.assertRaises(AgentError):
             agent.mac_alias(sid, ['fa:16:3e:00:00:01'])
 
+    def test_edge_forwards_gateway_ports_to_published_vms_in_its_own_chains(self):
+        # R5-I-05 (DNAT del LAB6): solo cadenas G5EDGE*; los enganches apuntan a la IP pública y no hay DROP.
+        agent = self.agent('worker'); sid, other = 'e' * 32, 'f' * 32
+        agent.cfg.update(role='edge', name='gateway', public_ip='10.20.11.245', port_range=[2200, 2299],
+                         targets=['10.60.9.0/24', '10.60.10.0/24'])
+        (agent.root / 'edge').mkdir(exist_ok=True)
+        commands, restores = [], []
+
+        def fake(*args, **kw):
+            commands.append(args)
+            if 'input' in kw:
+                restores.append(kw['input'])
+            return ''
+        forward = {'protocol': 'tcp', 'port': 2200, 'to_ip': '10.60.10.106', 'to_port': 22, 'sources': ['10.8.0.0/16']}
+        write = mock.patch('g5.agent.atomic', side_effect=lambda path, value: Path(path).write_text(json.dumps(value)))
+        with mock.patch('g5.agent.output', side_effect=fake), write, \
+                mock.patch('g5.agent.run', return_value=(1, '')), mock.patch.object(Agent, 'ip_forward', return_value=True):
+            self.assertEqual(agent.edge_publish(sid, [forward]), {'published': 1, 'public_ip': '10.20.11.245'})
+            nat, filt = restores[-2], restores[-1]
+            self.assertIn('-A G5EDGE -s 10.8.0.0/16 -p tcp --dport 2200 -j DNAT --to-destination 10.60.10.106:22', nat)
+            self.assertIn('-A G5EDGE-S -d 10.60.10.106 -p tcp --dport 22 -m conntrack --ctstate DNAT -j MASQUERADE', nat)
+            self.assertIn('-A G5EDGE-F -d 10.60.10.106 -p tcp --dport 22 -m conntrack --ctstate DNAT -j ACCEPT', filt)
+            self.assertNotIn('DROP', nat + filt)
+            self.assertIn(('iptables', '-w', '10', '-t', 'nat', '-I', 'PREROUTING', '1', '-d', '10.20.11.245', '-j', 'G5EDGE'),
+                          commands)
+            with self.assertRaises(AgentError):            # otro slice no puede tomar el mismo puerto
+                agent.edge_publish(other, [forward])
+            for bad in (dict(forward, port=5821), dict(forward, to_ip='192.168.201.4'), dict(forward, sources=['10.8.0.1/16']),
+                        dict(forward, protocol='icmp'), dict(forward, extra=1)):
+                with self.assertRaises(AgentError):
+                    agent.edge_publish(other, [bad])
+            self.assertEqual(agent.edge_unpublish(sid), {'removed': 1})
+            self.assertNotIn('DNAT', restores[-2])          # cadenas vacías: el acceso quedó cerrado
+            self.assertEqual(agent.edge_unpublish(sid), {'removed': 0})
+        with mock.patch.object(Agent, 'ip_forward', return_value=False), write:
+            with self.assertRaises(AgentError):            # no se cambia la configuración del gateway
+                agent.edge_publish(sid, [forward])
+        agent.cfg['role'] = 'compute'
+        with self.assertRaises(AgentError):
+            agent.edge_publish(sid, [forward])
+
     def test_dot1q_rules_become_a_two_port_filter_bridge_per_tap(self):
         self.cfg['transport'] = 'dot1q'
         self.spec['publications'] = []

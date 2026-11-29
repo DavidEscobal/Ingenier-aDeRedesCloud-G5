@@ -323,6 +323,65 @@ class OpenStackDriverTests(OpenStackFixture):
         calls = [(a, p['sid']) for _, a, p in self.app.backend.calls if a.startswith('circuit_')]
         self.assertEqual(calls, [('circuit_connect', first), ('circuit_disconnect', first), ('circuit_connect', again)])
 
+    def test_ssh_from_outside_is_published_on_the_group_gateway_only_for_vms_that_allow_it(self):
+        # R5-I-05: como en el testbed del curso (ssh -p 58xx al gateway), la VM con Internet y regla TCP 22 desde
+        # fuera del slice queda en <public_ip>:<puerto>. La regla desde el propio enlace no publica nada.
+        self.cfg['central_fabric'] = {'openstack': {
+            'name': 'ovs2', 'role': 'switch', 'segment_range': [2000, 2099], 'physnet': 'physnet1',
+            'external_tag': 2100, 'external_port': 'g5ext',
+            'external_circuit': {'host': 'headnode', 'uplink': 'aa', 'vlan': 902, 'port': 'g5ext'},
+            'circuits': [dict(host='worker1', uplink='u1', port='p%d' % v, vlan=v) for v in (700, 701, 702)]}}
+        self.cfg['openstack'].update(network_model='per_link', computes={'worker1': {'host': '10.0.0.1'}})
+        self.cfg['edge'] = {'name': 'gateway', 'host': '10.20.11.245', 'public_ip': '10.20.11.245',
+                            'port_range': [2200, 2201], 'source_ip': '192.168.202.10'}
+        self.cloud.add_external()
+        out = [dict(protocol='all', cidr='0.0.0.0/0')]
+        ssh = [dict(protocol='tcp', port_min=22, port_max=22, cidr='10.8.0.0/16'), dict(protocol='icmp', cidr='0.0.0.0/0')]
+        inside = [dict(protocol='tcp', port_min=22, port_max=22, cidr='192.168.11.0/28')]
+        vm = lambda name, rules: dict(name=name, image='cirros', vcpus=1, memory_mb=512, disk_gb=1, host='worker1',
+                                      internet=True, nics=[{'network': 'l1'}], inbound_rules=rules, outbound_rules=out)
+        base = {'name': 'ssh-fuera', 'provider': 'openstack', 'networks': [{'name': 'l1', 'cidr': '192.168.11.0/28'}],
+                'vms': [vm('a', ssh), vm('b', inside)]}
+        row = self.run_job(self.store.create('profesor', 'os-edge-0001', validate(base, self.cfg)))
+        self.assertEqual(row['status'], 'READY', self.store.rows('SELECT * FROM events'))
+        lease = lambda name: next(p for p in self.cloud.ports.values()
+                                  if p['name'] == 'g5-%s-%s..external' % (row['id'][:8], name))['fixed_ips'][0]['ip_address']
+        [publish] = [(n, p) for n, a, p in self.app.backend.calls if a == 'edge_publish']
+        self.assertEqual(publish, ('gateway', {'sid': row['id'], 'forwards': [
+            {'protocol': 'tcp', 'port': 2200, 'to_ip': lease('a'), 'to_port': 22, 'sources': ['10.8.0.0/16']}]}))
+        group = lambda name: next(g['id'] for g in self.cloud.security_groups.values() if g['name'].endswith('rules-' + name))
+        ingress = lambda name: {(r.get('protocol'), r.get('port_range_min'), r['remote_ip_prefix'])
+                                for r in self.cloud.security_group_rules.values()
+                                if r['security_group_id'] == group(name) and r['direction'] == 'ingress'}
+        self.assertIn(('tcp', 22, '192.168.202.10/32'), ingress('a'))    # el gateway enmascara el origen
+        self.assertNotIn(('tcp', 22, '192.168.202.10/32'), ingress('b'))
+        events = self.store.rows("SELECT detail FROM events WHERE slice_id=? AND event='SSH'", (row['id'],))
+        self.assertEqual([e['detail'] for e in events], ['a → 10.20.11.245:2200 (desde 10.8.0.0/16)'])
+
+        # Edición: b pasa a permitir SSH desde fuera (puerto nuevo) y a conserva el suyo.
+        edited = dict(base, vms=[vm('a', ssh), vm('b', ssh)])
+        self.store.update(row['id'], 'profesor', False, 'os-edge-0002', validate(edited, self.cfg))
+        self.app.engine.process_one()
+        self.assertEqual(self.store.get_slice(row['id'])['status'], 'READY', self.store.rows('SELECT * FROM events'))
+        forwards = [p['forwards'] for _, a, p in self.app.backend.calls if a == 'edge_publish'][-1]
+        self.assertEqual([(f['port'], f['to_ip']) for f in forwards], [(2200, lease('a')), (2201, lease('b'))])
+        self.assertIn(('tcp', 22, '192.168.202.10/32'), ingress('b'))
+
+        # Otro slice no consigue puerto: el rango de la puerta está lleno.
+        other = dict(base, name='ssh-otro', vms=[vm('c', ssh)])
+        with self.assertRaises(Fault):
+            self.store.create('profesor', 'os-edge-0003', validate(other, self.cfg))
+
+        # Sin reglas SSH desde fuera ya no se publica nada; al borrar no queda puerto reservado.
+        self.store.update(row['id'], 'profesor', False, 'os-edge-0004', validate(dict(base, vms=[vm('a', out[:0] + inside)]), self.cfg))
+        self.app.engine.process_one()
+        self.assertEqual([a for _, a, _ in self.app.backend.calls if a.startswith('edge_')][-1], 'edge_unpublish')
+        self.store.mutate(row['id'], 'profesor', True, 'os-edge-del', 'delete')
+        self.app.engine.process_one()
+        self.assertEqual(self.store.get_slice(row['id'])['status'], 'DELETED')
+        self.assertFalse(self.store.rows("SELECT * FROM ports WHERE protocol='edge/tcp'"))
+        self.assertEqual(sum(a == 'edge_unpublish' for _, a, _ in self.app.backend.calls), 1)   # ya estaba cerrado
+
     def test_per_link_aliases_remote_neighbor_macs_on_the_switch_vm_compute(self):
         # Caso D: vm1 y vm3 en worker1, la VM switch vm2 sola en worker2.
         self.cfg['central_fabric'] = {'openstack': {'name': 'ovs2', 'role': 'switch', 'segment_range': [501, 510],

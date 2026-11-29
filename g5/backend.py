@@ -19,6 +19,13 @@ def add_computes(nodes, config):
         nodes[name] = dict(node, name=name, role='compute')
 
 
+def add_edge(nodes, config):
+    """Puerta del grupo (gateway): reenvía puertos propios hacia las VMs publicadas por SSH (EX2-R5-I-05)."""
+    if config.get('edge'):
+        require(config['edge']['name'] not in nodes, 'Nombre de la puerta duplicado')
+        nodes[config['edge']['name']] = dict(config['edge'], role='edge')
+
+
 class SSHBackend:
     simulated = False
 
@@ -32,6 +39,7 @@ class SSHBackend:
             require(switch['name'] not in self.nodes, 'Nombre de switch central duplicado')
             self.nodes[switch['name']] = switch
         add_computes(self.nodes, config)
+        add_edge(self.nodes, config)
 
     def ssh(self, node):
         cfg = self.nodes[node]
@@ -124,6 +132,7 @@ class MemoryBackend:
             require(switch['name'] not in self.nodes, 'Nombre de switch central duplicado')
             self.nodes[switch['name']] = switch
         add_computes(self.nodes, config)
+        add_edge(self.nodes, config)
         self.resources = {}
         self.images = set()
         self.calls = []

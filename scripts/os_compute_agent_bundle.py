@@ -4,8 +4,11 @@ Genera un directorio por nodo con agent.py, traffic_rules.py e install.sh:
 - worker1..3 (rol compute): instala el agente, su node.json y la regla sudo del wrapper. Solo ajusta la lista de
   VLAN del uplink de datos (ens3 en br-vlan); Neutron sigue administrando los bridges.
 - ovs2: reemplaza solo agent.py y traffic_rules.py; conserva su node.json y su sudoers.
+- gateway (rol edge, solo con --edge): reenvío de puertos hacia VMs publicadas por SSH (EX2-R5-I-05). Agrega solo
+  cadenas iptables propias G5EDGE*; no toca la VPN, las rutas ni las reglas existentes. Requiere el OK del JP.
 
-Uso: python scripts/os_compute_agent_bundle.py DESTINO   (el operador ejecuta luego `sudo bash install.sh` en cada nodo).
+Uso: python scripts/os_compute_agent_bundle.py DESTINO [--edge]
+(el operador ejecuta luego `sudo bash install.sh` en cada nodo).
 """
 import json
 import subprocess
@@ -14,6 +17,9 @@ from pathlib import Path
 
 # MAC de la NIC de datos de cada worker hacia ovs2 (config/fase2-links.json, enlaces 7-9).
 COMPUTES = {'worker1': 'fa:16:3e:ac:75:6e', 'worker2': 'fa:16:3e:bc:b0:71', 'worker3': 'fa:16:3e:6a:6c:15'}
+# Puerta del grupo (hostname gateway): IP visible desde la VPN, puertos propios y rangos de VMs del grupo.
+EDGE = {'name': 'gateway', 'role': 'edge', 'host': '10.20.11.245', 'public_ip': '10.20.11.245',
+        'port_range': [2200, 2299], 'targets': ['10.60.9.0/24', '10.60.10.0/24'], 'state_dir': '/var/lib/g5-cluster'}
 
 COMMON = r'''set -eu
 here=$(dirname "$0")
@@ -43,9 +49,9 @@ def head(path):
     return subprocess.run(['git', 'show', 'HEAD:' + path], check=True, capture_output=True).stdout
 
 
-def main(dest):
+def main(dest, edge=False):
     dest = Path(dest)
-    for name in list(COMPUTES) + ['ovs2']:
+    for name in list(COMPUTES) + ['ovs2'] + (['gateway'] if edge else []):
         d = dest / name
         d.mkdir(parents=True, exist_ok=True)
         (d / 'agent.py').write_bytes(head('g5/agent.py'))
@@ -54,10 +60,12 @@ def main(dest):
             node = {'name': name, 'role': 'compute', 'host': '10.20.11.245', 'bridge': 'br-vlan',
                     'data_mac': COMPUTES[name], 'management_interface': 'ens4', 'state_dir': '/var/lib/g5-cluster'}
             (d / 'node.json').write_text(json.dumps(node, indent=2) + '\n', newline='\n')
-        script = (COMPUTE if name in COMPUTES else SWITCH).replace('"$1"', '"' + name + '"').replace('$1', name)
+        if name == 'gateway':
+            (d / 'node.json').write_text(json.dumps(EDGE, indent=2) + '\n', newline='\n')
+        script = (COMPUTE if name in COMPUTES or name == 'gateway' else SWITCH).replace('"$1"', '"' + name + '"').replace('$1', name)
         (d / 'install.sh').write_text(script, newline='\n')
         print(d)
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    main(sys.argv[1], '--edge' in sys.argv[2:])

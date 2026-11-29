@@ -203,6 +203,7 @@ export default function EditSlice({ slice, onSaved, onClose }) {
             <input type="checkbox" checked={vm.internet} onChange={(e) => setVm({ ...vm, internet: e.target.checked })} />
             Salida a Internet (NIC extra en la red externa, con DHCP). Solo al crear la VM: no se activa en una VM existente.
           </label>
+          {vm.internet && <p className="hint">Para entrar por SSH desde fuera, agrega una regla de entrada TCP 22 con el origen permitido: el historial mostrará la dirección y el puerto.</p>}
           <p className="hint">Reglas de la VM nueva (las de una VM existente se cambian con su botón «Reglas»):</p>
           <TrafficRules direction="inbound" rules={vm.inbound} onChange={(r) => setVm({ ...vm, inbound: r })} />
           <TrafficRules direction="outbound" rules={vm.outbound} onChange={(r) => setVm({ ...vm, outbound: r })} />

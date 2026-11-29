@@ -289,7 +289,7 @@ export default function TopologyEditor() {
                     </select>
                   </label>
                   <p className="hint">Las reglas se aplican a todas las interfaces de esta VM. Las respuestas a conexiones permitidas pueden regresar.</p>
-                  {cluster === 'linux' && selectedNode.data.internet && <p className="hint">Si permites SSH (TCP 22), el historial del slice mostrará el puerto externo asignado.</p>}
+                  {selectedNode.data.internet && <p className="hint">Acceso desde fuera: agrega una regla de entrada TCP 22 con el origen permitido (por ejemplo, la red de la VPN). El historial del slice mostrará la dirección y el puerto para entrar por SSH.</p>}
                   {['inbound', 'outbound'].map(direction => {
                     const field = direction + '_rules'
                     return <TrafficRules key={direction} direction={direction} rules={trafficRules(selectedNode.data)[field]}

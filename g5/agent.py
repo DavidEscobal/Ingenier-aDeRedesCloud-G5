@@ -269,7 +269,7 @@ class Agent:
                 self.cfg['external_circuit'] = dict(slots[-1], uplink=names[slots[-1]['uplink']])
             self.cfg['data_ports'] = sorted(set(names.values()))
         self.root = Path(cfg.get('state_dir', '/var/lib/g5-cluster'))
-        for name in ('slices', 'vms', 'images', 'locks', 'switch', 'tombstones'):
+        for name in ('slices', 'vms', 'images', 'locks', 'switch', 'tombstones', 'edge'):
             (self.root / name).mkdir(parents=True, exist_ok=True)
 
     @contextlib.contextmanager
@@ -335,6 +335,13 @@ class Agent:
 
     def doctor(self, **_):
         problems = []
+        if self.cfg['role'] == 'edge':  # gateway del grupo: sin OVS ni VMs, solo iptables
+            for binary in ('iptables', 'iptables-restore'):
+                if not shutil.which(binary):
+                    problems.append('Falta ' + binary)
+            if not self.ip_forward():
+                problems.append('ip_forward desactivado')
+            return {'node': self.cfg['name'], 'ok': not problems, 'problems': problems, 'timestamp': time.time()}
         for binary in ('ip', 'ovs-vsctl', 'ovs-ofctl', 'python3'):
             if not shutil.which(binary):
                 problems.append('Falta ' + binary)
@@ -894,6 +901,92 @@ class Agent:
             output('ovs-ofctl', 'del-flows', record['bridge'], 'cookie=0x%s/-1' % sid[:16])
             path.unlink()
         return {'removed': len(record['macs'])}
+
+    # ---- puerta de entrada (rol edge, gateway del grupo): acceso desde fuera a VMs (EX2-R5-I-05) -------------
+    EDGE_CHAINS = (('nat', 'G5EDGE'), ('nat', 'G5EDGE-S'), ('filter', 'G5EDGE-F'))
+
+    def edge_publish(self, sid, forwards, **_):
+        """Reenvía <public_ip>:<puerto> a una VM, solo desde los orígenes permitidos (DNAT del LAB6).
+
+        Como en el testbed del curso (ssh -p 58xx al gateway), la IP del gateway es la única visible desde la VPN.
+        Solo se agregan cadenas propias G5EDGE*: no se cambian la VPN, las rutas ni las reglas existentes."""
+        ident(sid, r'[0-9a-f]{32}')
+        ensure(self.cfg['role'] == 'edge', 'Reenvío de puertos solo en la puerta de entrada')
+        ensure(isinstance(forwards, list) and len(forwards) <= 64, 'Reenvíos inválidos')
+        low, high = self.cfg['port_range']
+        targets = [ipaddress.ip_network(t) for t in self.cfg['targets']]
+        clean, ports = [], set()
+        for f in forwards:
+            ensure(isinstance(f, dict) and set(f) == {'protocol', 'port', 'to_ip', 'to_port', 'sources'}, 'Reenvío inválido')
+            ensure(f['protocol'] in ('tcp', 'udp'), 'Protocolo TCP o UDP requerido')
+            ensure(type(f['port']) is int and low <= f['port'] <= high, 'Puerto fuera del rango de la puerta')
+            ensure(type(f['to_port']) is int and 1 <= f['to_port'] <= 65535, 'Puerto de destino inválido')
+            try:
+                to_ip = ipaddress.IPv4Address(f['to_ip'])
+                ensure(isinstance(f['sources'], list) and 1 <= len(f['sources']) <= 16, 'Indique 1..16 orígenes')
+                sources = [str(ipaddress.IPv4Network(s, strict=True)) for s in f['sources']]
+            except (ValueError, TypeError):
+                raise AgentError('Dirección inválida en el reenvío')
+            ensure(any(to_ip in t for t in targets), 'Destino fuera de los rangos de VMs del grupo')
+            ensure((f['protocol'], f['port']) not in ports, 'Puerto repetido')
+            ports.add((f['protocol'], f['port']))
+            clean.append(dict(f, to_ip=str(to_ip), sources=sources))
+        directory = self.root / 'edge'
+        with self.lock('firewall'):
+            for other in directory.glob('*.json'):
+                if other.stem != sid:
+                    taken = {(x['protocol'], x['port']) for x in json.loads(other.read_text())['forwards']}
+                    ensure(not (taken & ports), 'Puerto ya publicado por otro slice')
+            atomic(directory / (sid + '.json'), {'forwards': clean})  # registrar antes del efecto
+            self.edge_apply()
+        return {'published': len(clean), 'public_ip': self.cfg['public_ip']}
+
+    def edge_unpublish(self, sid, **_):
+        ident(sid, r'[0-9a-f]{32}')
+        ensure(self.cfg['role'] == 'edge', 'Reenvío de puertos solo en la puerta de entrada')
+        path = self.root / 'edge' / (sid + '.json')
+        with self.lock('firewall'):
+            removed = len(json.loads(path.read_text())['forwards']) if path.exists() else 0
+            if path.exists():
+                path.unlink()
+            self.edge_apply()
+        return {'removed': removed}
+
+    @staticmethod
+    def ip_forward():
+        return Path('/proc/sys/net/ipv4/ip_forward').read_text().strip() == '1'
+
+    def edge_apply(self):
+        """Reconstruye las cadenas propias desde los registros de todos los slices (COMMIT atómico, --noflush)."""
+        ensure(self.ip_forward(),
+               'El gateway no reenvía IPv4: no se cambia su configuración')
+        rules = {chain: [] for _, chain in self.EDGE_CHAINS}
+        for record in sorted((self.root / 'edge').glob('*.json')):
+            for f in json.loads(record.read_text())['forwards']:
+                p, dest = f['protocol'], [f['to_ip'], str(f['to_port'])]
+                for src in f['sources']:
+                    rules['G5EDGE'].append(['-s', src, '-p', p, '--dport', str(f['port']), '-j', 'DNAT',
+                                            '--to-destination', ':'.join(dest)])
+                if self.cfg.get('masquerade', True):  # la respuesta de la VM vuelve por el gateway
+                    rules['G5EDGE-S'].append(['-d', dest[0], '-p', p, '--dport', dest[1], '-m', 'conntrack',
+                                              '--ctstate', 'DNAT', '-j', 'MASQUERADE'])
+                rules['G5EDGE-F'].append(['-d', dest[0], '-p', p, '--dport', dest[1], '-m', 'conntrack',
+                                          '--ctstate', 'DNAT', '-j', 'ACCEPT'])
+                rules['G5EDGE-F'].append(['-s', dest[0], '-p', p, '--sport', dest[1], '-m', 'conntrack',
+                                          '--ctstate', 'ESTABLISHED,RELATED', '-j', 'ACCEPT'])
+        for table in ('nat', 'filter'):
+            chains = [c for t, c in self.EDGE_CHAINS if t == table]
+            for chain in chains:
+                if run('iptables', '-w', '10', '-t', table, '-S', chain, optional=True)[0]:
+                    output('iptables', '-w', '10', '-t', table, '-N', chain)
+            lines = ['*' + table] + [':%s - [0:0]' % c for c in chains] + ['-F ' + c for c in chains]
+            lines += ['-A %s %s' % (c, ' '.join(shlex.quote(x) for x in r)) for c in chains for r in rules[c]]
+            output('iptables-restore', '--noflush', '-w', '10', input='\n'.join(lines + ['COMMIT', '']))
+        # Enganches: solo tráfico dirigido a la IP pública; las cadenas no tienen DROP (lo demás sigue igual).
+        self.ipt('nat', 'PREROUTING', ['-d', self.cfg['public_ip'], '-j', 'G5EDGE'])
+        self.ipt('nat', 'POSTROUTING', ['-j', 'G5EDGE-S'])
+        self.ipt('filter', 'FORWARD', ['-j', 'G5EDGE-F'])
+        return sum(map(len, rules.values()))
 
     def fabric_delete(self, sid, **_):
         ident(sid, r'[0-9a-f]{32}')
@@ -1801,7 +1894,7 @@ def main():
     request = json.loads(line.decode())
     action = request.pop('action')
     actions = ('doctor', 'bootstrap', 'prepare', 'image_status', 'image_receive', 'cache_gc',
-               'circuit_plan', 'circuit_connect', 'circuit_connect_filtered', 'circuit_disconnect', 'restore_filters', 'vlan_scope', 'vlan_unscope', 'mac_alias', 'mac_unalias', 'fabric_add', 'fabric_delete', 'network', 'gateway', 'gateway_data', 'vm_ensure', 'vm_stop', 'guest_setup', 'guest_probe', 'inventory', 'qinq_capture', 'inspect', 'delete',
+               'circuit_plan', 'circuit_connect', 'circuit_connect_filtered', 'circuit_disconnect', 'restore_filters', 'vlan_scope', 'vlan_unscope', 'mac_alias', 'mac_unalias', 'edge_publish', 'edge_unpublish', 'fabric_add', 'fabric_delete', 'network', 'gateway', 'gateway_data', 'vm_ensure', 'vm_stop', 'guest_setup', 'guest_probe', 'inventory', 'qinq_capture', 'inspect', 'delete',
                'diag_datapath', 'diag_capture', 'diag_ovs', 'diag_console', 'metrics')
     ensure(action in actions, 'Acción no admitida')
     if action == 'image_receive':
