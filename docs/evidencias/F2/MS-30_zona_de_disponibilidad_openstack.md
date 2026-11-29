@@ -47,10 +47,14 @@ son **worker1, worker2 y worker3**, y el server 1 es el headnode, que no es comp
   VMs del slice de la demo y tenía capacidad, así que worker2 y worker3 quedaron libres. Esto también ilustra
   R4-D-05: el slice se ubica como un todo.
 
-## 4. Pendiente de registrar
+Captura del detalle de la instancia en Horizon («Zona de disponibilidad: zona-b»), tomada por el usuario:
+[`MS-30_zona_horizon.png`](MS-30_zona_horizon.png). El slice se borró al terminar.
 
-- Capturas `MS-30_zona_horizon.png` (detalle de la instancia con «Zona de disponibilidad: zona-b») y
-  `MS-30_zona_recursos.png` (columna Zona en la página Recursos).
-- Prueba negativa opcional: elegir una zona sin hosts. Debe rechazarse con el motivo y sin crear nada.
+La web solo ofrece zonas que tienen hosts, así que desde ella no se puede pedir una zona vacía. Por la API, el VM
+Placement la rechaza con «no hay servidores candidatos en la zona X». `scripts/prueba_zona.py` sirve para mostrarlo;
+no se ejecutó porque no se consideró necesario.
+
+## 4. Pendiente
+
 - **Linux (paso 2 con server2–4):** se configura con `"zone"` en los workers de `cluster.json`. Antes hay que resolver
   el rol de server4, que hoy es la puerta a Internet; queda para la etapa de Linux.
