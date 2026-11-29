@@ -1,0 +1,41 @@
+{
+ "schema_version": 1,
+ "name": "linux-reglas-dot1q",
+ "cluster": "linux",
+ "description": "Linux dot1q (VLAN por enlace, LAB3) y reglas R5-I-02: a (server1) acepta ICMP de 10.100.10.0/24; b (server2) solo acepta SSH (TCP 22). IPs a mano: a 10.100.10.1/24, b 10.100.10.2/24. Ping b->a responde; a->b se bloquea.",
+ "nodes": [
+  {
+   "id": "a",
+   "image": "cirros-062",
+   "vcpus": 1,
+   "memory_mb": 512,
+   "disk_gb": 1,
+   "host": "server1",
+   "inbound_rules": [
+    {"protocol": "icmp", "cidr": "10.100.10.0/24"}
+   ],
+   "outbound_rules": [
+    {"protocol": "all", "cidr": "0.0.0.0/0"}
+   ],
+   "position": {"x": 0, "y": 200}
+  },
+  {
+   "id": "b",
+   "image": "cirros-062",
+   "vcpus": 1,
+   "memory_mb": 512,
+   "disk_gb": 1,
+   "host": "server2",
+   "inbound_rules": [
+    {"protocol": "tcp", "port_min": 22, "port_max": 22, "cidr": "10.100.10.0/24"}
+   ],
+   "outbound_rules": [
+    {"protocol": "all", "cidr": "0.0.0.0/0"}
+   ],
+   "position": {"x": 340, "y": 200}
+  }
+ ],
+ "segments": [
+  {"id": "lab", "kind": "link", "members": ["a", "b"], "addressed": false}
+ ]
+}
