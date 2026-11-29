@@ -538,7 +538,7 @@ class AgentTests(Fixture):
         for bad in (['06:16:3e:00:00:01'], ['fb:16:3e:00:00:01'], ['fa:16:3e:00:00:01', 'fe:16:3e:00:00:01'], ['FA:16']):
             with self.assertRaises(AgentError):
                 agent.mac_alias(sid, bad)
-        agent.cfg['role'] = 'worker'
+        agent.cfg['role'] = 'gateway'          # solo computes de OpenStack y workers Linux
         with self.assertRaises(AgentError):
             agent.mac_alias(sid, ['fa:16:3e:00:00:01'])
 
@@ -597,6 +597,41 @@ class AgentTests(Fixture):
         self.app.engine.process_one()
         actions = [a for n, a, _ in self.backend.calls if n == self.cfg['gateway']['name'] and a.startswith('gateway')]
         self.assertEqual(actions[-1], 'gateway_data')
+
+    def test_linux_switch_vm_gets_mac_alias_for_remote_neighbors_on_its_server(self):
+        # MS-32: vm1 (server1) - vm2 switch (server2) - vm3 (server3); el alias va en server2 para vm1 y vm3.
+        from g5.drivers.linux import LinuxDriver
+        plan = {'vms': [
+            {'name': 'vm1', 'worker': 'server1', 'nics': [{'network': 'l12', 'mac': '02:00:00:00:00:01'}]},
+            {'name': 'vm2', 'worker': 'server2', 'ovs_bridge': True,
+             'nics': [{'network': 'inet', 'mac': '02:00:00:00:00:20'}, {'network': 'l12', 'mac': '02:00:00:00:00:21'},
+                      {'network': 'l23', 'mac': '02:00:00:00:00:22'}]},
+            {'name': 'vm3', 'worker': 'server3', 'nics': [{'network': 'l23', 'mac': '02:00:00:00:00:03'}]},
+            {'name': 'vm4', 'worker': 'server2', 'nics': [{'network': 'l23', 'mac': '02:00:00:00:00:04'}]}]}
+        self.assertEqual(LinuxDriver.alias_plan(plan), {'server2': ['02:00:00:00:00:01', '02:00:00:00:00:03']})
+        self.assertEqual(LinuxDriver.alias_plan({'vms': plan['vms'][:1]}), {})
+
+        agent = self.agent('worker'); sid = 'c' * 32
+        agent.cfg.update(bridge='br-int', data_ports=['ens3'])
+        calls = []
+
+        def fake(*args, **kw):
+            calls.append((args, kw.get('input')))
+            return {('ovs-vsctl', 'port-to-br', 'ens3'): 'br-int',
+                    ('ovs-vsctl', 'get', 'Interface', 'ens3', 'ofport'): '1'}.get(args, '')
+        write = mock.patch('g5.agent.atomic', side_effect=lambda path, value: Path(path).write_text(json.dumps(value)))
+        with mock.patch('g5.agent.output', side_effect=fake), write:
+            self.assertEqual(agent.mac_alias(sid, ['02:00:00:00:00:01']), {'aliased': 1})
+            flows = next(i for a, i in calls if 'add-flows' in a).splitlines()
+            self.assertEqual(len(flows), 5)
+            self.assertIn('priority=29,in_port=1,dl_dst=06:00:00:00:00:01,actions=set_field:02:00:00:00:00:01->eth_dst,NORMAL', flows[1])
+            self.assertIn('priority=20,in_port=1,dl_src=02:00:00:00:00:01,actions=NORMAL', flows[2])
+            self.assertIn('priority=18,dl_src=02:00:00:00:00:01,actions=set_field:06:00:00:00:00:01->eth_src,NORMAL', flows[4])
+            self.assertFalse(any('phy-br-int' in ' '.join(a) for a, _ in calls))
+            with mock.patch.object(agent, 'manifest_path', return_value=Path(self.temp.name) / 'no-existe'), \
+                    mock.patch.object(agent, 'fabric_delete'), mock.patch.object(agent, 'cache_gc', return_value={}):
+                agent.delete(sid)                                  # el borrado del slice quita el alias
+        self.assertIn((('ovs-ofctl', 'del-flows', 'br-int', 'cookie=0x' + 'c' * 16 + '/-1'), None), calls[-1:])
 
     def test_dot1q_rules_become_a_two_port_filter_bridge_per_tap(self):
         self.cfg['transport'] = 'dot1q'

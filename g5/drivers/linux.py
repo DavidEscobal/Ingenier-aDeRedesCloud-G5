@@ -227,6 +227,20 @@ class LinuxDriver(ProviderDriver):
         for link_svid in svids[1:]:
             db.execute('INSERT INTO link_svids VALUES(?,?)', (link_svid, sid))
 
+    @staticmethod
+    def alias_plan(plan):
+        """Caso D en Linux (MS-32): una VM switch reenvía tramas de vecinas de otros servidores y las devuelve por
+        el mismo enlace de su servidor con ovs1. El enlace virtual del laboratorio descarta la MAC que ve en ambos
+        sentidos; el servidor de la VM switch les pone un alias al salir y lo quita al volver (como en OpenStack)."""
+        by_worker = {}
+        for switch in (vm for vm in plan['vms'] if vm.get('ovs_bridge')):
+            nets = {nic['network'] for nic in switch['nics']}
+            for vm in plan['vms']:
+                if vm['worker'] != switch['worker']:
+                    by_worker.setdefault(switch['worker'], set()).update(
+                        nic['mac'] for nic in vm['nics'] if nic['network'] in nets)
+        return {w: sorted(m) for w, m in by_worker.items() if m}
+
     def reserve_ssh_ports(self, db, plan):
         """La puerta Linux comparte una IP externa. Cada VM con SSH autorizado necesita un puerto DNAT distinto."""
         ports = plan['publications']
@@ -328,6 +342,10 @@ class LinuxDriver(ProviderDriver):
         data_egress = bool(self.cfg['gateway'].get('data_mac'))
         action = 'gateway_data' if filtered and uses_wan and data_egress else 'gateway'
         self.retry(self.cfg['gateway']['name'], action, ctx, sid=sid)
+        if plan.get('transport') == 'dot1q':
+            for worker, macs in sorted(self.alias_plan(plan).items()):
+                self.retry(worker, 'mac_alias', ctx, sid=sid, macs=macs)
+                ctx.event('MAC_ALIAS', '%s: %d MAC de vecinas remotas' % (worker, len(macs)))
         for p in plan['publications']:
             if p['protocol'] == 'tcp' and p['guest_port'] == 22:
                 ctx.event('SSH', '%s → %s:%d' % (p['vm'], self.cfg['gateway']['external_ip'], p['external_port']))

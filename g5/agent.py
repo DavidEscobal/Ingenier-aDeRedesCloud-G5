@@ -861,7 +861,7 @@ class Agent:
         Estas MAC salen con un alias (primer byte 06, unicast administrado localmente; también dentro del ARP) y
         se restauran al volver dirigidas al alias. Flujos OpenFlow con la cookie del slice en el bridge del uplink."""
         ident(sid, r'[0-9a-f]{32}')
-        ensure(self.cfg['role'] == 'compute', 'Alias de MAC solo en computes de OpenStack')
+        ensure(self.cfg['role'] in ('compute', 'worker'), 'Alias de MAC solo en computes de OpenStack o workers Linux')
         ensure(isinstance(macs, list) and len(macs) <= 128, 'MAC inválidas')
         for m in macs:
             ensure(isinstance(m, str) and re.fullmatch(r'[0-9a-f]{2}(:[0-9a-f]{2}){5}', m) and
@@ -871,13 +871,26 @@ class Agent:
         ensure(len(aliases) == len(macs), 'Alias de MAC en conflicto')
         bridge, uplink = self.cfg.get('bridge', 'br-vlan'), self.scope_port('uplink')
         ensure(output('ovs-vsctl', 'port-to-br', uplink) == bridge, 'El uplink no está en ' + bridge)
-        inner = output('ovs-vsctl', 'get', 'Interface', 'phy-' + bridge, 'ofport')
+        worker = self.cfg['role'] == 'worker'
+        # Linux (802.1Q): br-int conmuta con NORMAL entre la NIC de datos y los patch de cada slice.
+        inner = None if worker else output('ovs-vsctl', 'get', 'Interface', 'phy-' + bridge, 'ofport')
         outer = output('ovs-vsctl', 'get', 'Interface', uplink, 'ofport')
-        ensure(inner.isdigit() and outer.isdigit() and int(inner) > 0 and int(outer) > 0, 'Puertos OpenFlow inválidos')
+        ensure(all(p.isdigit() and int(p) > 0 for p in (outer,) + ((inner,) if inner is not None else ())),
+               'Puertos OpenFlow inválidos')
         cookie = 'cookie=0x' + sid[:16]
         flows = []
         for m in macs:
             a = '06' + m[2:]
+            if worker:
+                # Al volver por la NIC de datos se restaura el destino; la MAC real que llega de fuera no se toca;
+                # cualquier otra salida con esa MAC lleva el alias. Después, conmutación NORMAL.
+                flows += [
+                    '%s,table=0,priority=30,in_port=%s,arp,dl_dst=%s,actions=set_field:%s->eth_dst,set_field:%s->arp_tha,NORMAL' % (cookie, outer, a, m, m),
+                    '%s,table=0,priority=29,in_port=%s,dl_dst=%s,actions=set_field:%s->eth_dst,NORMAL' % (cookie, outer, a, m),
+                    '%s,table=0,priority=20,in_port=%s,dl_src=%s,actions=NORMAL' % (cookie, outer, m),
+                    '%s,table=0,priority=19,arp,dl_src=%s,actions=set_field:%s->eth_src,set_field:%s->arp_sha,NORMAL' % (cookie, m, a, a),
+                    '%s,table=0,priority=18,dl_src=%s,actions=set_field:%s->eth_src,NORMAL' % (cookie, m, a)]
+                continue
             flows += [
                 '%s,table=0,priority=20,in_port=%s,arp,dl_src=%s,actions=set_field:%s->eth_src,set_field:%s->arp_sha,resubmit(,0)' % (cookie, inner, m, a, a),
                 '%s,table=0,priority=19,in_port=%s,dl_src=%s,actions=set_field:%s->eth_src,resubmit(,0)' % (cookie, inner, m, a),
@@ -1835,6 +1848,8 @@ class Agent:
     def delete(self, sid, **_):
         path = self.manifest_path(sid)
         atomic(self.root / 'tombstones' / (sid + '.json'), {'deleting_at': time.time()})
+        if self.cfg['role'] == 'worker':   # alias de MAC de una VM switch (caso D en Linux), si lo hubo
+            self.mac_unalias(sid)
         if not path.exists():
             self.fabric_delete(sid)
             # Reintento tras corte entre retirar manifiesto y GC: mantener bases usadas.
