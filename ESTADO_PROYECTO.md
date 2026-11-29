@@ -1,6 +1,19 @@
 # ESTADO DEL PROYECTO — PUCP Private Cloud Orchestrator G5
 
-> **Leer primero en cada sesión nueva.** Última actualización del 2026-11-27.
+> **Leer primero en cada sesión nueva.** Última actualización del 2026-11-29.
+
+## 2026-11-29 — Acceso SSH desde fuera en OpenStack (R5-I-05)
+
+- **Resultado.** Una VM con Internet y una regla de entrada TCP 22 desde fuera del slice queda accesible en
+  `10.20.11.245:22xx`, como el acceso del LAB4 y el DNAT del LAB6. Prueba desde la laptop por la VPN: entra al
+  puerto 2200 y rechaza el 2201. Evidencia: [MS-29](docs/evidencias/F2/MS-29_acceso_ssh_desde_fuera_openstack.md).
+- **Despliegue.**
+  - **g5-app:** corre 80a844e (imágenes reconstruidas). Respaldos: `~/g5-app-respaldo-antes-80a844e.tgz` y
+    `cluster.json.bak-antes-edge`. La sección `edge` de `cluster.json` usa la llave `ssh/id_ed25519_edge`.
+  - **g5-gw:** agente con rol `edge`. Respaldos: `~/iptables-antes-edge.rules` y
+    `~/.ssh/authorized_keys.bak-antes-edge`. La llave del agente solo puede ejecutarlo (`command=` forzado) y solo
+    desde 10.20.11.248.
+- **Pendiente.** Conectar Linux a la misma puerta en la etapa 2. Los commits todavía no se suben a GitHub.
 
 ## 2026-11-27 — OpenStack: casos A–F con ping exitoso (rama `os-red-por-enlace`)
 
