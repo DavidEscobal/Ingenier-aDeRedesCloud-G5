@@ -1,0 +1,41 @@
+{
+ "schema_version": 1,
+ "name": "linux-ssh-zona",
+ "cluster": "linux",
+ "description": "Linux: R5-I-05, R5-I-06 y R4-I-04. Crear eligiendo la zona zona-b (server2 y server3): ninguna VM debe quedar en server1. pub tiene Internet y acepta SSH desde la VPN (10.8.0.0/24): el historial muestra 10.20.11.245:22xx. priv no se publica. El enlace solo llega a los puertos de ovs1 que lo necesitan.",
+ "nodes": [
+  {
+   "id": "pub",
+   "image": "cirros-062",
+   "vcpus": 1,
+   "memory_mb": 512,
+   "disk_gb": 1,
+   "internet": true,
+   "inbound_rules": [
+    {"protocol": "tcp", "port_min": 22, "port_max": 22, "cidr": "10.8.0.0/24"},
+    {"protocol": "icmp", "cidr": "10.100.10.0/24"}
+   ],
+   "outbound_rules": [
+    {"protocol": "all", "cidr": "0.0.0.0/0"}
+   ],
+   "position": {"x": 0, "y": 200}
+  },
+  {
+   "id": "priv",
+   "image": "cirros-062",
+   "vcpus": 1,
+   "memory_mb": 512,
+   "disk_gb": 1,
+   "inbound_rules": [
+    {"protocol": "icmp", "cidr": "10.100.10.0/24"}
+   ],
+   "outbound_rules": [
+    {"protocol": "all", "cidr": "0.0.0.0/0"}
+   ],
+   "position": {"x": 340, "y": 200}
+  }
+ ],
+ "segments": [
+  {"id": "lab", "kind": "link", "members": ["pub", "priv"], "addressed": false}
+ ]
+}
