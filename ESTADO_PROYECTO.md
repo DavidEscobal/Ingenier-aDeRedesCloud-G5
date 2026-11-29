@@ -16,10 +16,11 @@
   - En el gateway, 172.31.255.6 (`ens6`) es la gestión de ovs1, y 172.31.255.2 (`ens7`) la de ovs2.
   - La salida a Internet de Linux va por MPLink1 hacia el gateway, que hace NAT por `ens3`. La etapa 2 **no** debe
     usar 172.31.255.4/30.
-- **Pendiente en Linux:**
-  - SSH desde fuera por la puerta `edge`, hacia server4;
-  - límite de broadcasts en ovs1 (R5-I-06), que requiere instalar el agente en ovs1 con autorización;
-  - zona con server2–4.
+- **Cerrado después** ([MS-33](docs/evidencias/F2/MS-33_linux_ssh_zona_broadcast.md)):
+  - SSH desde fuera: 10.20.11.245:22xx → server4 → VM;
+  - límite de broadcasts con el agente de ovs1 (`linux_switch`) y los uplinks;
+  - zona `zona-b` = server2 y server3.
+- **Pendiente con el JP:** server4 en la zona del paso 2, porque hoy es la puerta de los slices.
 
 ## 2026-11-29 — Acceso SSH desde fuera en OpenStack (R5-I-05)
 
