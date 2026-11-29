@@ -19,8 +19,9 @@
 - **Cerrado después** ([MS-33](docs/evidencias/F2/MS-33_linux_ssh_zona_broadcast.md)):
   - SSH desde fuera: 10.20.11.245:22xx → server4 → VM;
   - límite de broadcasts con el agente de ovs1 (`linux_switch`) y los uplinks;
-  - zona `zona-b` = server2 y server3.
-- **Pendiente con el JP:** server4 en la zona del paso 2, porque hoy es la puerta de los slices.
+  - zona `zona-b`.
+- **Roles según el guion** (MS-33 §6): server1 es la puerta de los slices (NAT, DHCP, SSH) y server2–4 alojan VMs,
+  todos en `zona-b`. Respaldo: `cluster.json.bak-antes-server1-cabecera`.
 
 ## 2026-11-29 — Acceso SSH desde fuera en OpenStack (R5-I-05)
 

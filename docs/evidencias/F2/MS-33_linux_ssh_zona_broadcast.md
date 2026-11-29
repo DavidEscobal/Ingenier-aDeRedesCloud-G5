@@ -61,7 +61,41 @@ laptop (VPN 10.8.0.x) ─ ssh -p 2200 10.20.11.245 ─► gateway (DNAT, solo 10
 - `test_edge_forwards_gateway_ports_to_published_vms_in_its_own_chains`: reenvío sin enmascarar y puertos de ámbito de
   ovs1.
 
-## 6. Nota
+## 6. Segunda versión: server1 cabecera y server2–4 con VMs (guion del Ex2, paso 2)
+
+El guion pide *«Definir un availability zone que agrupe a los servers [2-4], es decir, excluyendo al server 1 (que
+podría estar siendo usado como HeadNode o no)»*. Para cumplirlo al pie de la letra se cambiaron los roles en el
+inventario de g5-app, con respaldo `cluster.json.bak-antes-server1-cabecera`:
+
+| | Antes | Ahora |
+|---|---|---|
+| Puerta de los slices (NAT, DHCP, SSH desde fuera) | server4 | **server1** (192.168.201.1; el usuario instaló `dnsmasq-base`) |
+| Servidores que alojan VMs | server1–3 | **server2–4** (server4: 4 vCPU, 7 GB, 5 GB) |
+| `zona-b` | server2, server3 | **server2, server3, server4** |
+
+El gateway reenvía ahora a server1 (`targets` del agente `edge`).
+
+### Resultado: slice `linux-ssh-zona` (534daa66…), zona `zona-b`
+
+| Hora (UTC−5) | Evento |
+|---|---|
+| 12:39:58 | `PREPARED server1,server4`: pub y priv en server4; server1 solo como puerta |
+| 12:40:09 | `SCOPE lab (VLAN 1000): local; inet1 (VLAN 1001): server1+server4` |
+| 12:40:10 | `SSH pub → 10.20.11.245:2200 (desde 10.8.0.0/24)` |
+| 12:40:46 | Listo |
+
+- **Resultado (usuario):** `ssh -p 2200 cirros@10.20.11.245` entró a pub.
+- **Aviso de llave cambiada:** cada slice nuevo crea otra VM pub con otra llave en el mismo puerto. Se borra la
+  entrada vieja con `ssh-keygen -R "[10.20.11.245]:2200"`.
+
+### Problemas del cambio y su corrección
+
+| Síntoma | Causa | Corrección |
+|---|---|---|
+| Timeout de SSH | server1 tenía `ip_forward = 0`. El agente solo lo activaba en `bootstrap`, y server1 nunca se había preparado como puerta | 538b541: el agente lo activa cada vez que arma la puerta de un slice |
+| «El motor de despliegue no está disponible» (503) | Esa misma corrección agregó un aviso en `doctor`, y el chequeo previo rechazaba la creación antes de armar la puerta | deac122: se quitó el aviso de `doctor` |
+
+## 7. Nota
 
 Activar `linux_switch` en g5-app y fijar la llave de host de ovs1 (respaldo `known_hosts.bak-antes-ovs1`) no lo hizo
 esta sesión. Se hizo entre las 11:49 y las 11:58, con los valores del diseño, y el evento `SCOPE` confirma que el
