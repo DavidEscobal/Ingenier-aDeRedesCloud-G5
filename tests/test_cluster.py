@@ -583,6 +583,21 @@ class AgentTests(Fixture):
         with self.assertRaises(AgentError):
             agent.edge_publish(sid, [forward])
 
+    def test_filtered_slice_with_internet_uses_data_egress_only_when_server4_has_one(self):
+        # 29/11: en el VNRT la salida de server4 es MPLink1 (no hay data_mac); gateway_data fallaba siempre.
+        self.cfg['transport'] = 'dot1q'
+        for vm in self.spec['vms']:
+            vm.update(inbound_rules=[{'protocol': 'icmp', 'cidr': '192.168.50.0/24'}],
+                      outbound_rules=[{'protocol': 'all', 'cidr': '0.0.0.0/0'}])
+        self.create(); self.app.engine.process_one()
+        actions = [a for n, a, _ in self.backend.calls if n == self.cfg['gateway']['name'] and a.startswith('gateway')]
+        self.assertEqual(actions, ['gateway'])
+        self.cfg['gateway']['data_mac'] = 'fa:16:3e:00:00:04'
+        self.create(dict(self.spec, name='con-salida-de-datos', publications=[]), key='create-key-0002')
+        self.app.engine.process_one()
+        actions = [a for n, a, _ in self.backend.calls if n == self.cfg['gateway']['name'] and a.startswith('gateway')]
+        self.assertEqual(actions[-1], 'gateway_data')
+
     def test_dot1q_rules_become_a_two_port_filter_bridge_per_tap(self):
         self.cfg['transport'] = 'dot1q'
         self.spec['publications'] = []

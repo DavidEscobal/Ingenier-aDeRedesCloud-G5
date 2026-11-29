@@ -323,7 +323,10 @@ class LinuxDriver(ProviderDriver):
         self.parallel([lambda node=node: worker(node) for node in nodes])
         filtered = any('inbound_rules' in vm for vm in plan['vms'])
         uses_wan = any(vm['internet'] for vm in plan['vms']) or bool(plan['publications'])
-        action = 'gateway_data' if filtered and uses_wan else 'gateway'
+        # gateway_data exige que la salida de server4 vaya por su enlace de datos (data_mac). En el VNRT el único
+        # router hacia Internet es el gateway del grupo por MPLink1, como el headnode de OpenStack por MPLink2.
+        data_egress = bool(self.cfg['gateway'].get('data_mac'))
+        action = 'gateway_data' if filtered and uses_wan and data_egress else 'gateway'
         self.retry(self.cfg['gateway']['name'], action, ctx, sid=sid)
         for p in plan['publications']:
             if p['protocol'] == 'tcp' and p['guest_port'] == 22:
