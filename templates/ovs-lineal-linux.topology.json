@@ -2,15 +2,89 @@
   "schema_version": 1,
   "name": "ovs-lineal",
   "cluster": "linux",
-  "description": "Lineal VM1-VM2-VM3 en Linux, una VM por servidor. VM2 (Ubuntu focal, 2,5 GB) hace de switch OVS con salida a Internet; enlaces sin IP.",
+  "description": "Lineal VM1-VM2-VM3 en Linux, una VM por servidor. VM2 (Ubuntu focal, 2,5 GB) hace de switch OVS con salida a Internet; enlaces sin IP. vm1 y vm3 aceptan ICMP de 10.100.10.0/24 (IPs a mano .1 y .3); las NIC de enlace de vm2 no se filtran.",
   "nodes": [
-    {"id":"vm1","image":"cirros-062","vcpus":1,"memory_mb":512,"disk_gb":1,"host":"server1","position":{"x":0,"y":200}},
-    {"id":"vm2","image":"focal-server-cloudimg-amd64","vcpus":1,"memory_mb":1024,"disk_gb":2.5,"host":"server2",
-     "internet":true,"ovs_bridge":true,"position":{"x":340,"y":200}},
-    {"id":"vm3","image":"cirros-062","vcpus":1,"memory_mb":512,"disk_gb":1,"host":"server3","position":{"x":680,"y":200}}
+    {
+      "id": "vm1",
+      "image": "cirros-062",
+      "vcpus": 1,
+      "memory_mb": 512,
+      "disk_gb": 1,
+      "host": "server1",
+      "position": {
+        "x": 0,
+        "y": 200
+      },
+      "inbound_rules": [
+        {
+          "protocol": "icmp",
+          "cidr": "10.100.10.0/24"
+        }
+      ],
+      "outbound_rules": [
+        {
+          "protocol": "all",
+          "cidr": "0.0.0.0/0"
+        }
+      ]
+    },
+    {
+      "id": "vm2",
+      "image": "focal-server-cloudimg-amd64",
+      "vcpus": 1,
+      "memory_mb": 1024,
+      "disk_gb": 2.5,
+      "host": "server2",
+      "internet": true,
+      "ovs_bridge": true,
+      "position": {
+        "x": 340,
+        "y": 200
+      }
+    },
+    {
+      "id": "vm3",
+      "image": "cirros-062",
+      "vcpus": 1,
+      "memory_mb": 512,
+      "disk_gb": 1,
+      "host": "server3",
+      "position": {
+        "x": 680,
+        "y": 200
+      },
+      "inbound_rules": [
+        {
+          "protocol": "icmp",
+          "cidr": "10.100.10.0/24"
+        }
+      ],
+      "outbound_rules": [
+        {
+          "protocol": "all",
+          "cidr": "0.0.0.0/0"
+        }
+      ]
+    }
   ],
   "segments": [
-    {"id":"l12","kind":"link","members":["vm1","vm2"],"addressed":false},
-    {"id":"l23","kind":"link","members":["vm2","vm3"],"addressed":false}
+    {
+      "id": "l12",
+      "kind": "link",
+      "members": [
+        "vm1",
+        "vm2"
+      ],
+      "addressed": false
+    },
+    {
+      "id": "l23",
+      "kind": "link",
+      "members": [
+        "vm2",
+        "vm3"
+      ],
+      "addressed": false
+    }
   ]
 }

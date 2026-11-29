@@ -1369,7 +1369,7 @@ class Agent:
                 else:
                     ensure(output('cat', '/sys/class/net/' + tap + '/ifalias') == 'g5:' + sid, 'TAP ajeno')
                 net = next(x for x in plan['networks'] if x['name'] == nic['network'])
-                if plan.get('transport') == 'dot1q' and 'inbound_rules' in vm:
+                if self.filtered(plan, vm, net):
                     self.tap_filter(sid, vm, i, tap, bridge, net)
                 else:
                     output('ovs-vsctl', '--may-exist', 'add-port', bridge, tap, '--', 'set', 'Port', tap,
@@ -1761,6 +1761,14 @@ class Agent:
                           optional=True, timeout=seconds + 10)
             lines.extend(iface + ' ' + line for line in text.splitlines() if line.strip())
         return {'node': self.cfg['name'], 'stdout': '\n'.join(lines[-400:])}
+
+    @staticmethod
+    def filtered(plan, vm, net):
+        """802.1Q: la NIC pasa por su bridge de reglas. Las NIC de enlace (sin IP) de una VM switch no: reenvía
+        tráfico ajeno y las reglas son de las VMs de los extremos (como el puerto sin port security en OpenStack)."""
+        if plan.get('transport') != 'dot1q' or 'inbound_rules' not in vm:
+            return False
+        return not (vm.get('ovs_bridge') and 'cidr' not in net)
 
     def tap_attached(self, tap, ports):
         """El TAP está en el bridge del slice, o (802.1Q con reglas) en su bridge de filtro unido por patch."""

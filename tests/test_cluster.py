@@ -626,6 +626,12 @@ class AgentTests(Fixture):
         zones = json.loads((agent.root / 'filter-zones.json').read_text())
         self.assertEqual(sorted(zones.values()), [1, 2])     # zona conntrack exclusiva por TAP
         self.assertIn('zone=1', flows[0])
+        # VM switch: sus NIC de enlace sin IP no se filtran; su NIC de Internet (con IP) sí (caso real del 29/11)
+        switch = dict(vm, ovs_bridge=True)
+        self.assertFalse(agent.filtered(plan, switch, {'name': 'l12'}))
+        self.assertTrue(agent.filtered(plan, switch, {'name': 'inet', 'cidr': '10.200.2.0/27'}))
+        self.assertTrue(agent.filtered(plan, vm, {'name': 'l12'}))
+        self.assertFalse(agent.filtered(dict(plan, transport='qinq'), vm, {'name': 'l12'}))
         # inspect: el TAP filtrado cuelga del bridge de filtro, no del bridge del slice (caso real del 29/11)
         with mock.patch('g5.agent.output', side_effect=lambda *a, **k: tap if a[-1] == fbridge else ''):
             self.assertTrue(agent.tap_attached(tap, ['g5bslice-x', far]))
