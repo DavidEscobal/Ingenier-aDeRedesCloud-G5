@@ -481,15 +481,30 @@ class OpenStackDriver(ProviderDriver):
                 self.backend.call(c, 'vlan_scope', sid=ctx.sid, blocked={'uplink': on_compute[c]})
         ctx.event('OS_SCOPE', '; '.join('%s: %s' % (n, '+'.join(sorted(hs))) for n, hs in sorted(hosts.items())))
 
-    def alias(self, ctx, plan, placed, macs):
-        """Caso D: una VM switch reenvía tramas de vecinas ubicadas en otro compute.
+    @staticmethod
+    def switch_capable(plan):
+        """VMs que pueden conmutar y sus enlaces «sin IP» (Ex2 paso 15.b: el alumno arma OVS a mano en VM4).
 
-        Esas tramas salen otra vez por el uplink del compute de la VM switch, y la red física (que aprende MAC sin
+        No hace falta marcar la VM: toda VM con dos o más enlaces sin IP queda preparada (sin antispoofing en esos
+        puertos y con alias de MAC en su compute). La marca ovs_bridge solo agrega la instalación automática."""
+        l2 = {n['name'] for n in plan['networks'] if 'cidr' not in n}
+        capable = {}
+        for vm in plan['vms']:
+            nets = sorted({nic['network'] for nic in vm['nics'] if nic['network'] in l2})
+            if vm.get('ovs_bridge') or len(nets) >= 2:
+                capable[vm['name']] = nets
+        return capable
+
+    def alias(self, ctx, plan, placed, macs):
+        """Caso D: una VM que conmuta reenvía tramas de vecinas ubicadas en otro compute.
+
+        Esas tramas salen otra vez por el uplink del compute de esa VM, y la red física (que aprende MAC sin
         separar VLAN) vería la misma MAC en dos puertos. El agente de ese compute les pone un alias al salir y
-        lo quita al volver."""
+        lo quita al volver. Si la VM no llega a conmutar, el alias no se usa: solo afecta a tramas que ella reenvía."""
         by_host = {}
-        for switch in (vm for vm in plan['vms'] if vm.get('ovs_bridge')):
-            host, nets = placed[switch['name']], {nic['network'] for nic in switch['nics']}
+        capable = self.switch_capable(plan)
+        for switch in (vm for vm in plan['vms'] if vm['name'] in capable):
+            host, nets = placed[switch['name']], set(capable[switch['name']])
             for vm in plan['vms']:
                 if placed[vm['name']] != host:
                     by_host.setdefault(host, set()).update(
@@ -801,12 +816,13 @@ class OpenStackDriver(ProviderDriver):
                     # Ubuntu: la red del circuito no tiene gateway; la ruta por defecto va explícita (29/11, n2)
                     gateway = (external_subnet or {}).get('gateway_ip') if vm.get('external_vlan') else None
                     inet_mtu = (port['mac_address'].lower(), int(self.os_cfg.get('external_mtu', 1400)), gateway)
+            switching = set(self.switch_capable(plan).get(vm['name'], ()))
             for nic in vm['nics']:
                 net_id, subnet_id = subnets[nic.get('wire_vlan', nic['network'])]
                 body = {'port': {'name': nic['os_name'], 'network_id': net_id, 'port_security_enabled': False}}
-                if rules and not vm.get('ovs_bridge'):
+                if rules and nic['network'] not in switching:
                     # Las IPs de enlaces sin direccionar las pone el alumno: se filtra por regla, no por IP fija.
-                    # Una VM switch reenvía MACs ajenas y no admite el anti-spoofing de Neutron.
+                    # Un enlace sin IP de una VM que puede conmutar reenvía MACs ajenas: sin anti-spoofing.
                     body['port'].update(port_security_enabled=True, security_groups=[rules],
                                         allowed_address_pairs=[{'ip_address': '0.0.0.0/0'}])
                 address = circuit_ips.get(nic.get('wire_vlan'), nic.get('ip'))

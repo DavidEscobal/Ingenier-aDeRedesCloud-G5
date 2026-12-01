@@ -1787,11 +1787,15 @@ class Agent:
 
     @staticmethod
     def filtered(plan, vm, net):
-        """802.1Q: la NIC pasa por su bridge de reglas. Las NIC de enlace (sin IP) de una VM switch no: reenvía
-        tráfico ajeno y las reglas son de las VMs de los extremos (como el puerto sin port security en OpenStack)."""
+        """802.1Q: la NIC pasa por su bridge de reglas. Las NIC de enlace sin IP de una VM que puede conmutar no
+        (dos o más enlaces sin IP, o la marca ovs_bridge): reenvía tráfico ajeno y las reglas son de las VMs de los
+        extremos, como el puerto sin port security en OpenStack (Ex2 paso 15.b: OVS armado a mano)."""
         if plan.get('transport') != 'dot1q' or 'inbound_rules' not in vm:
             return False
-        return not (vm.get('ovs_bridge') and 'cidr' not in net)
+        if 'cidr' in net:
+            return True
+        l2 = {n['name'] for n in plan['networks'] if 'cidr' not in n}
+        return not (vm.get('ovs_bridge') or sum(nic['network'] in l2 for nic in vm['nics']) >= 2)
 
     def tap_attached(self, tap, ports):
         """El TAP está en el bridge del slice, o (802.1Q con reglas) en su bridge de filtro unido por patch."""

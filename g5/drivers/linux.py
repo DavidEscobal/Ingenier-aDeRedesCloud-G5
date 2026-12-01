@@ -289,13 +289,26 @@ class LinuxDriver(ProviderDriver):
         ctx.event('SCOPE', '; '.join('%s (VLAN %d): %s' % (n['name'], n['svid'], reach[n['name']]) for n in plan['networks']))
 
     @staticmethod
+    def switch_capable(plan):
+        """VMs que pueden conmutar (Ex2 paso 15.b, OVS a mano) y sus enlaces sin IP: dos o más enlaces sin IP, o la
+        marca ovs_bridge (que además instala OVS). Igual que en OpenStack; el agente aplica la misma regla al filtro."""
+        l2 = {n['name'] for n in plan['networks'] if 'cidr' not in n}
+        capable = {}
+        for vm in plan['vms']:
+            nets = sorted({nic['network'] for nic in vm['nics'] if nic['network'] in l2})
+            if vm.get('ovs_bridge') or len(nets) >= 2:
+                capable[vm['name']] = nets
+        return capable
+
+    @staticmethod
     def alias_plan(plan):
         """Caso D en Linux (MS-32): una VM switch reenvía tramas de vecinas de otros servidores y las devuelve por
         el mismo enlace de su servidor con ovs1. El enlace virtual del laboratorio descarta la MAC que ve en ambos
         sentidos; el servidor de la VM switch les pone un alias al salir y lo quita al volver (como en OpenStack)."""
         by_worker = {}
-        for switch in (vm for vm in plan['vms'] if vm.get('ovs_bridge')):
-            nets = {nic['network'] for nic in switch['nics']}
+        capable = LinuxDriver.switch_capable(plan)
+        for switch in (vm for vm in plan['vms'] if vm['name'] in capable):
+            nets = set(capable[switch['name']])
             for vm in plan['vms']:
                 if vm['worker'] != switch['worker']:
                     by_worker.setdefault(switch['worker'], set()).update(

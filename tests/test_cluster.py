@@ -666,8 +666,13 @@ class AgentTests(Fixture):
                       {'network': 'l23', 'mac': '02:00:00:00:00:22'}]},
             {'name': 'vm3', 'worker': 'server3', 'nics': [{'network': 'l23', 'mac': '02:00:00:00:00:03'}]},
             {'name': 'vm4', 'worker': 'server2', 'nics': [{'network': 'l23', 'mac': '02:00:00:00:00:04'}]}]}
+        plan['networks'] = [{'name': 'inet', 'cidr': '10.200.2.0/27'}, {'name': 'l12'}, {'name': 'l23'}]
         self.assertEqual(LinuxDriver.alias_plan(plan), {'server2': ['02:00:00:00:00:01', '02:00:00:00:00:03']})
-        self.assertEqual(LinuxDriver.alias_plan({'vms': plan['vms'][:1]}), {})
+        self.assertEqual(LinuxDriver.alias_plan(dict(plan, vms=plan['vms'][:1])), {})
+        # Sin la marca ovs_bridge (OVS a mano, Ex2 paso 15.b): vm2 tiene dos enlaces sin IP y recibe el mismo alias
+        manual = dict(plan, vms=[dict(v, ovs_bridge=False) for v in plan['vms']])
+        self.assertEqual(LinuxDriver.alias_plan(manual), {'server2': ['02:00:00:00:00:01', '02:00:00:00:00:03']})
+        self.assertEqual(LinuxDriver.switch_capable(manual), {'vm2': ['l12', 'l23']})
 
         agent = self.agent('worker'); sid = 'c' * 32
         agent.cfg.update(bridge='br-int', data_ports=['ens3'])
@@ -725,6 +730,12 @@ class AgentTests(Fixture):
         self.assertTrue(agent.filtered(plan, switch, {'name': 'inet', 'cidr': '10.200.2.0/27'}))
         self.assertTrue(agent.filtered(plan, vm, {'name': 'l12'}))
         self.assertFalse(agent.filtered(dict(plan, transport='qinq'), vm, {'name': 'l12'}))
+        # Ex2 paso 15.b: sin marca, una VM con dos enlaces sin IP no filtra esos enlaces (OVS a mano); un enlace con IP sí
+        manual = dict(plan, networks=[{'name': 'l12'}, {'name': 'l23'}, {'name': 'lan', 'cidr': '192.168.50.0/24'}])
+        vm4 = dict(vm, nics=[{'network': 'l12'}, {'network': 'l23'}, {'network': 'lan'}])
+        self.assertFalse(agent.filtered(manual, vm4, {'name': 'l12'}))
+        self.assertTrue(agent.filtered(manual, vm4, {'name': 'lan', 'cidr': '192.168.50.0/24'}))
+        self.assertTrue(agent.filtered(manual, dict(vm, nics=[{'network': 'l12'}]), {'name': 'l12'}))   # un solo enlace
         # inspect: el TAP filtrado cuelga del bridge de filtro, no del bridge del slice (caso real del 29/11)
         with mock.patch('g5.agent.output', side_effect=lambda *a, **k: tap if a[-1] == fbridge else ''):
             self.assertTrue(agent.tap_attached(tap, ['g5bslice-x', far]))

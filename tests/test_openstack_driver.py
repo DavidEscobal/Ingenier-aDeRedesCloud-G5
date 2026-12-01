@@ -411,6 +411,33 @@ class OpenStackDriverTests(OpenStackFixture):
         undone = sorted(node for node, action, _ in self.app.backend.calls if action == 'mac_unalias')
         self.assertEqual(undone, ['worker1', 'worker2'])
 
+    def test_any_vm_with_two_unaddressed_links_is_ready_to_switch_without_marking_it(self):
+        # Ex2 paso 15.b: el alumno arma OVS a mano en VM4. Sin marca ovs_bridge, vm2 (dos enlaces sin IP) queda con
+        # sus puertos de enlace sin antispoofing y con alias en su compute; los extremos conservan sus reglas.
+        self.cfg['central_fabric'] = {'openstack': {'name': 'ovs2', 'role': 'switch', 'segment_range': [501, 510],
+                                                    'circuits': []}}
+        self.cfg['openstack'].update(network_model='per_link', broadcast_scope=True,
+                                     computes={'worker1': {'host': '10.0.0.1'}, 'worker2': {'host': '10.0.0.2'}})
+        spec = copy.deepcopy(LINEAL)
+        for net in spec['networks']:
+            del net['cidr']
+        for vm, host in zip(spec['vms'], ('worker1', 'worker2', 'worker1')):
+            vm.update(host=host, inbound_rules=[dict(protocol='icmp', cidr='10.100.10.0/24')],
+                      outbound_rules=[dict(protocol='all', cidr='0.0.0.0/0')])
+            for nic in vm['nics']:
+                nic.pop('ip', None)
+        row = self.run_job(self.store.create('profesor', 'os-manual-01', validate(spec, self.cfg)))
+        self.assertEqual(row['status'], 'READY', self.store.rows('SELECT * FROM events'))
+        ports = {p['name'].rsplit('-', 1)[-1]: p for p in self.cloud.ports.values() if p['name'].startswith('g5-')}
+        self.assertFalse(ports['vm2.link1']['port_security_enabled'])
+        self.assertFalse(ports['vm2.link2']['port_security_enabled'])
+        self.assertTrue(ports['vm1.link1']['port_security_enabled'])          # el extremo sigue filtrado
+        self.assertTrue(ports['vm3.link2']['port_security_enabled'])
+        macs = sorted(ports[k]['mac_address'] for k in ('vm1.link1', 'vm3.link2'))
+        calls = [(node, params) for node, action, params in self.app.backend.calls if action == 'mac_alias']
+        self.assertEqual(calls, [('worker2', {'sid': row['id'], 'macs': macs})])
+        self.assertEqual(self.driver.switch_capable(row['plan']), {'vm2': ['link1', 'link2']})
+
     def test_per_link_model_ignores_circuits_and_maps_rules_to_security_groups(self):
         # Modelo LAB3/LAB5: aunque exista el inventario de OVS2, una red Neutron por enlace y reglas en security groups.
         self.cfg['central_fabric'] = {'openstack': {
