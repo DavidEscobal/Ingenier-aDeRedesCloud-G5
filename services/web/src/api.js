@@ -71,6 +71,10 @@ export const Api = {
     method: 'POST', idempotent: true,
     body: { course_id: courseId, spec, ...(zone ? { zone } : {}), ...(guest ? { guest } : {}) },
   }),
+  // Vista previa del VM Placement: dónde quedaría cada VM ahora, sin reservar ni desplegar.
+  placementPreview: (courseId, spec, zone) => api('/v1/placements/preview', {
+    method: 'POST', body: { course_id: courseId, spec, ...(zone ? { zone } : {}) },
+  }),
   // Monitoreo (D-13) y recursos (R4-I-01)
   monitoringState: (provider) => api('/v1/monitoring/state' + (provider ? '?provider=' + provider : '')),
   // Observabilidad (solo administrador): alertas de Alertmanager y auditoría del IAM.

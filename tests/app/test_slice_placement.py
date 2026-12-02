@@ -152,6 +152,34 @@ class SlicePlacement(unittest.TestCase):
         self.assertIn('g5_placement_decisions_total{provider="openstack",status="PLAN_FOUND"} 1', text)
         self.assertIn('g5_placement_decisions_total{provider="openstack",status="HEURISTIC_NO_PLAN"} 1', text)
 
+    def test_vista_previa_muestra_el_plan_y_el_estado_de_cada_servidor_sin_desplegar(self):
+        DECISIONS.clear()
+        self.addCleanup(DECISIONS.clear)
+        # worker2 estresado (CPU real 300 de 340): el placement lo descarta por CPU y usa worker1.
+        env = Env([host("worker1", occupied=True, vcpus_used=1, cpu_real_cent=20),
+                   host("worker2", occupied=True, vcpus_used=1, cpu_real_cent=300), host("worker3", age_s=40)])
+        planner = env.planner()
+        out = run(planner.preview(SPEC))
+        self.assertEqual((out["mode"], out["provider"]), ("fixed", "openstack"))
+        [o] = out["options"]
+        self.assertEqual(o["status"], "PLAN_FOUND")
+        self.assertEqual(set(o["plan"].values()), {"worker1"})
+        self.assertEqual(o["hosts_opened"], 0)
+        self.assertEqual([d["host"] for d in o["discarded_hosts"]], ["worker3"])     # telemetría vencida
+        w2 = next(h for h in o["hosts"] if h["id"] == "worker2")
+        self.assertEqual((w2["cpu_used_cent"], w2["cpu_limit_cent"], w2["vcpus_cap"]), (300, 340, 8))
+        self.assertEqual(DECISIONS, {}, "la vista previa no cuenta como decisión")
+        self.assertEqual(planner.ledger.usage("openstack"), {}, "ni reserva en el registro de planes")
+
+    def test_vista_previa_sin_capacidad_devuelve_el_motivo_sin_error(self):
+        env = Env([host("worker1", vcpus_used=3, cpu_real_cent=None), host("worker2", cpu_real_cent=320)])
+        [o] = run(env.planner().preview(SPEC))["options"]
+        self.assertEqual(o["status"], "HEURISTIC_NO_PLAN")
+        self.assertIn("CPU real", o["reason"])
+        w1 = next(h for h in o["hosts"] if h["id"] == "worker1")
+        self.assertTrue(w1["cpu_real_estimated"])                                    # sin medición: 100 por vCPU
+        self.assertEqual(w1["cpu_used_cent"], 300)
+
     def test_registro_de_planes_recientes_evita_doble_asignacion(self):
         # Un host con espacio para 3 VMs pequeñas: dos slices seguidos con la misma muestra de monitoreo.
         now = [0.0]
@@ -262,6 +290,13 @@ class AutoProvider(unittest.TestCase):
         self.assertEqual(summary["provider"], "openstack")
         self.assertEqual(summary["hosts_opened"], 0)
         self.assertEqual({c["provider"]: c["hosts_opened"] for c in summary["candidates"]}, {"openstack": 0, "linux": 1})
+
+    def test_vista_previa_automatica_elige_con_el_mismo_criterio(self):
+        env = Env({"linux": [linux("server1"), linux("server2")],
+                   "openstack": [host("worker1", occupied=True, vcpus_used=1, ram_used_mb=512, cpu_real_cent=0)]})
+        out = run(env.planner().preview(AUTO))
+        self.assertEqual((out["mode"], out["provider"]), ("auto", "openstack"))
+        self.assertEqual({o["provider"]: o["hosts_opened"] for o in out["options"]}, {"linux": 1, "openstack": 0})
 
     def test_a3_empate_prefiere_linux(self):
         summary, sent = self.admit({"linux": [linux("server1")], "openstack": [host("worker1")]})

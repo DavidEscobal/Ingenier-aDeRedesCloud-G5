@@ -184,6 +184,55 @@
         }
       }
     },
+    "/v1/placements/preview": {
+      "post": {
+        "tags": [
+          "placement"
+        ],
+        "summary": "Placement Preview",
+        "description": "Vista previa del VM Placement (R4): con el monitoreo de este momento, dónde quedaría cada VM del slice y por\nqué se descartan servidores, sin reservar ni desplegar. El resultado real puede variar si la carga cambia.",
+        "operationId": "placement_preview_v1_placements_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlacementPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Placement Preview V1 Placements Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/slices/{slice_id}": {
       "get": {
         "tags": [
@@ -832,6 +881,43 @@
           "display_name"
         ],
         "title": "Person"
+      },
+      "PlacementPreviewRequest": {
+        "properties": {
+          "course_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9_-]+$",
+            "title": "Course Id"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Spec",
+            "description": "Especificación compilada del slice (la misma que se desplegaría)"
+          },
+          "zone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zone"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "course_id",
+          "spec"
+        ],
+        "title": "PlacementPreviewRequest"
       },
       "SliceCreate": {
         "properties": {

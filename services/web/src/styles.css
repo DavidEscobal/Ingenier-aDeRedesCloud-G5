@@ -217,3 +217,9 @@ input:focus, select:focus { outline: 2px solid #9cc3e4; border-color: var(--bran
 .edit-slice .rules-box { display: grid; gap: 10px; margin: 10px 0; }
 .edit-slice .dialog-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
 .edit-slice label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; margin: 10px 0; }
+
+/* Vista previa del VM Placement */
+.placement-preview { margin-bottom: 16px; }
+.placement-option + .placement-option { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 12px; }
+.placement-option h3 { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+.placement-preview .table { display: block; overflow-x: auto; }

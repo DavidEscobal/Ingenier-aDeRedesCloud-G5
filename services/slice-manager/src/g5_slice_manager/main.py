@@ -68,6 +68,13 @@ class SliceUpdate(BaseModel):
                              description="Zona de disponibilidad para las VMs nuevas")
 
 
+class PlacementPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    course_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    spec: dict[str, Any] = Field(description="Especificación compilada del slice (la misma que se desplegaría)")
+    zone: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
 class Accepted(BaseModel):
     slice_id: str
     operation_id: str
@@ -526,6 +533,24 @@ async def create_slice(body: SliceCreate, request: Request, key: IdempotencyKey,
         request.app.state.registry.set_placement(accepted.slice_id, summary)
     await register_in_iam(request, accepted.slice_id, user, dict(spec, __course=body.course_id))
     return accepted
+
+
+@app.post("/v1/placements/preview", tags=["placement"])
+async def placement_preview(body: PlacementPreviewRequest, request: Request, token=Depends(credentials_token),
+                            user: UserView = Depends(current_user)) -> dict[str, Any]:
+    """Vista previa del VM Placement (R4): con el monitoreo de este momento, dónde quedaría cada VM del slice y por
+    qué se descartan servidores, sin reservar ni desplegar. El resultado real puede variar si la carga cambia."""
+    if not await allowed(request, token, "slice.create", course_id=body.course_id):
+        raise HTTPException(403, "not_authorized")
+    planner = request.app.state.planner
+    if not planner:
+        raise HTTPException(409, "El VM Placement no está activo")
+    vms = body.spec.get("vms")
+    if not isinstance(vms, list) or not vms or not all(isinstance(v, dict) for v in vms):
+        raise HTTPException(422, "invalid_spec: el slice necesita al menos una VM")
+    if any("worker" in v for v in vms):
+        raise HTTPException(422, "invalid_spec: con worker asignado a mano no interviene el VM Placement")
+    return await planner.preview(body.spec, body.zone)
 
 
 @app.get("/v1/slices", response_model=list[SliceView], tags=["slices"])

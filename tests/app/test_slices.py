@@ -168,6 +168,14 @@ class SliceFlowTests(unittest.TestCase):
         self.assertEqual((status, deleted["slice_id"]), (202, sid))
         self.assertEqual(request(self.gw + "/v1/slices/" + sid, token=self.prof)[1]["status"], "DELETING")
 
+    def test_vista_previa_del_placement_pasa_por_el_gateway_con_permisos(self):
+        url, body = self.gw + "/v1/placements/preview", {"course_id": "TEL141", "spec": SPEC}
+        self.assertEqual(request(url, "POST", None, body)[0], 401)
+        self.assertEqual(request(url, "POST", self.prof, dict(body, course_id="OTRO"))[0], 403)
+        status, error = request(url, "POST", self.prof, body)      # este entorno no tiene VM Placement
+        self.assertEqual(status, 409, error)
+        self.assertIn("VM Placement", error["detail"])
+
     def test_professor_edits_deployed_slice_keeping_name_hosts_and_credentials(self):
         # R1B-I-13: la edición conserva nombre, proveedor, servidor de las VMs existentes y el hash de credenciales.
         spec = dict(SPEC, guest={"username": "alumno", "password_hash": "$6$sal$" + "x" * 86},

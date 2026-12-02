@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Api } from '../api.js'
 import { TopologyViewer } from '../TopologyCanvas.jsx'
 import { NAME, toFlow } from '../topology.js'
+import PlacementPreview from './PlacementPreview.jsx'
 
 // Nuevo slice = elegir una topología (predefinida o guardada en el editor), el proveedor, el nombre y el curso.
 // El catálogo (formas, tamaños, imágenes, proveedores) lo da el topology-manager: nada fijo en este código.
@@ -38,6 +39,9 @@ export default function NewSlice() {
   const [guestPassword, setGuestPassword] = useState('')
   const [guestConfirm, setGuestConfirm] = useState('')
   const [guestKey, setGuestKey] = useState('')
+  // Vista previa del VM Placement (se descarta si cambia el slice, el proveedor, la zona o el curso).
+  const [placement, setPlacement] = useState(null)
+  const [placing, setPlacing] = useState(false)
 
   useEffect(() => {
     Promise.all([Api.courses(), Api.catalog(), Api.drafts()])
@@ -88,6 +92,22 @@ export default function NewSlice() {
       .catch((err) => { if (!cancelled) { setCompiled(null); setError(err.message) } })
     return () => { cancelled = true }
   }, [topology, provider]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { setPlacement(null) }, [preview, zone, course])
+
+  async function previewPlacement() {
+    if (!course) return setError('Elige un curso.')
+    setPlacing(true)
+    setError('')
+    try {
+      setPlacement(await Api.placementPreview(course, preview, zone || undefined))
+    } catch (err) {
+      setPlacement(null)
+      setError(err.message)
+    } finally {
+      setPlacing(false)
+    }
+  }
 
   async function submit(event) {
     event.preventDefault()
@@ -217,10 +237,17 @@ export default function NewSlice() {
             </fieldset>
           )}
           {error && <p className="error" role="alert">{error}</p>}
-          <button type="submit" disabled={busy || !courses?.length || !preview}>{busy ? 'Enviando…' : 'Desplegar slice'}</button>
+          <div className="actions" style={{ justifyContent: 'flex-start' }}>
+            <button type="button" className="ghost" onClick={previewPlacement}
+                    disabled={placing || busy || !courses?.length || !preview || preview.vms?.some((vm) => vm.worker)}
+                    title="Calcula dónde quedaría cada VM con el monitoreo actual, sin desplegar">
+              {placing ? 'Calculando…' : 'Ver ubicación prevista'}</button>
+            <button type="submit" disabled={busy || !courses?.length || !preview}>{busy ? 'Enviando…' : 'Desplegar slice'}</button>
+          </div>
         </form>
 
         <div className="slice-preview">
+          {placement && <PlacementPreview result={placement} />}
           <div className="panel">
             <h2>Vista previa</h2>
             {!preview && !error && <p className="muted">Preparando…</p>}

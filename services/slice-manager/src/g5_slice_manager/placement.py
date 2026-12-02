@@ -123,8 +123,9 @@ class Planner:
         names = {v.get("image") for v in spec.get("vms", [])}
         return sum(math.ceil(sizes.get(n, 0) / 1024 ** 2) for n in names)
 
-    async def plan(self, spec, zone=None):
-        """Devuelve (spec con host por VM, resumen del plan). 409 con el motivo si no hay plan."""
+    async def evaluate(self, spec, zone=None, count=True):
+        """Consulta el monitoreo y el VM Placement para un proveedor: (respuesta del placement, hosts enviados).
+        No lanza error si no hay plan (eso lo decide quien llama); sí 422 (spec) y 503 (servicio caído)."""
         provider = spec.get("provider", "linux")
         if provider not in PROVIDERS:   # antes se consultaba al monitoreo por un proveedor inexistente → 503
             raise HTTPException(422, "invalid_spec: proveedor no admitido (%s); use linux, openstack o auto"
@@ -152,7 +153,14 @@ class Planner:
         if r.status_code != 200:
             raise HTTPException(503, "placement_unavailable")
         result = r.json()
-        DECISIONS[(provider, result["status"])] = DECISIONS.get((provider, result["status"]), 0) + 1
+        if count:
+            DECISIONS[(provider, result["status"])] = DECISIONS.get((provider, result["status"]), 0) + 1
+        return result, hosts
+
+    async def plan(self, spec, zone=None):
+        """Devuelve (spec con host por VM, resumen del plan). 409 con el motivo si no hay plan."""
+        provider = spec.get("provider", "linux")
+        result, hosts = await self.evaluate(spec, zone)
         summary = {"status": result["status"], "algorithm": result["algorithm"], "plan": result["plan"],
                    "hosts_opened": result["hosts_opened"], "reason": result["reason"], "zone": zone,
                    "discarded_hosts": result["discarded_hosts"], "elapsed_ms": result["elapsed_ms"]}
@@ -165,6 +173,45 @@ class Planner:
             if provider == "openstack":
                 vm["zone"] = zones.get(vm["host"]) or "nova"
         return placed, summary
+
+    def host_view(self, h):
+        """Estado de un host tal como lo vio el placement: uso y capacidad admisible en las 4 dimensiones."""
+        ratio, limit = self.policy.get("cpu_ratio", 2.0), self.policy.get("cpu_limit", 0.85)
+        vcpu_cap = int(ratio * h["cpu_cores"])
+        if h.get("vcpus_max") is not None:
+            vcpu_cap = min(vcpu_cap, int(h["vcpus_max"]))
+        real = h.get("cpu_real_cent")
+        return {"id": h["id"], "zone": h.get("zone"), "occupied": h["occupied"], "healthy": h["healthy"],
+                "age_s": h.get("age_s"), "vcpus_used": h["vcpus_used"], "vcpus_cap": vcpu_cap,
+                "cpu_real_cent": real, "cpu_real_estimated": real is None,
+                "cpu_used_cent": 100 * h["vcpus_used"] if real is None else real,
+                "cpu_limit_cent": int(limit * 100 * h["cpu_cores"]),
+                "ram_used_mb": h["ram_used_mb"], "ram_mb": h["ram_mb"],
+                "disk_used_mb": h["disk_used_mb"], "disk_mb": h["disk_mb"]}
+
+    async def preview(self, spec, zone=None):
+        """Vista previa (sin reservar ni desplegar): qué haría el VM Placement ahora con este slice, en el proveedor
+        pedido o, en modo automático, en ambos con el mismo criterio de admit_auto. No cuenta como decisión."""
+        provider = spec.get("provider", "linux")
+        providers = PROVIDERS if provider == "auto" else (provider,)
+        options = []
+        for p in providers:
+            try:
+                result, hosts = await self.evaluate(dict(spec, provider=p), zone, count=False)
+            except HTTPException as exc:
+                if exc.status_code != 503:
+                    raise
+                options.append({"provider": p, "status": "UNAVAILABLE", "reason": str(exc.detail)[:300], "plan": {},
+                                "hosts_opened": 0, "hosts_used": [], "discarded_hosts": [], "hosts": []})
+                continue
+            options.append({"provider": p, "status": result["status"], "reason": result["reason"],
+                            "plan": result["plan"], "hosts_opened": result["hosts_opened"],
+                            "hosts_used": result["hosts_used"], "discarded_hosts": result["discarded_hosts"],
+                            "elapsed_ms": result["elapsed_ms"], "hosts": [self.host_view(h) for h in hosts]})
+        found = [o for o in options if o["status"] == "PLAN_FOUND"]
+        best = min(found, key=lambda o: (o["hosts_opened"], len(o["hosts_used"]), PROVIDERS.index(o["provider"])))             if found else None
+        return {"mode": "auto" if provider == "auto" else "fixed", "zone": zone, "algorithm": "BCDP v2",
+                "provider": best["provider"] if best else None, "options": options}
 
     async def admit(self, spec, zone, submit, attempts=3, wait=2.0):
         """Plan + envío al platform-manager bajo un candado por proveedor; reintenta si la reserva falló por
