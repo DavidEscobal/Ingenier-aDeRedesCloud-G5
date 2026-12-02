@@ -1,4 +1,4 @@
-"""Credenciales de acceso a las VMs Ubuntu del slice (Ex2: consola VNC y SSH entre VMs).
+"""Credenciales de acceso a las VMs Ubuntu y Alpine del slice (Ex2: consola VNC y SSH entre VMs).
 
 La web envía usuario, contraseña y llaves SSH opcionales. Aquí la contraseña se convierte en un hash SHA-512 crypt
 (`$6$`, el formato de /etc/shadow que entiende cloud-init) y solo ese hash viaja al platform-manager; el texto plano
@@ -20,7 +20,7 @@ ORDER = [(0, 21, 42), (22, 43, 1), (44, 2, 23), (3, 24, 45), (25, 46, 4), (47, 5
 
 class GuestAccess(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    username: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,30}$", description="Usuario que se crea en cada VM Ubuntu")
+    username: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,30}$", description="Usuario que se crea en cada VM Ubuntu o Alpine")
     password: SecretStr = Field(min_length=8, max_length=72, description="Contraseña de consola; no se guarda")
     ssh_authorized_keys: list[str] = Field(default_factory=list, max_length=8)
 

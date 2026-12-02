@@ -115,7 +115,8 @@ export default function NewSlice() {
   }
 
   const vms = preview?.vms || []
-  const needsGuest = vms.some((vm) => /ubuntu|bionic|focal|jammy|noble/i.test(vm.image || ''))
+  // Imágenes con cloud-init (Ubuntu y Alpine): el usuario del formulario se crea en cada VM.
+  const needsGuest = vms.some((vm) => /ubuntu|bionic|focal|jammy|noble|alpine/i.test(vm.image || ''))
   const totals = vms.reduce((a, vm) => ({ vcpus: a.vcpus + vm.vcpus, ram: a.ram + vm.memory_mb, disk: a.disk + vm.disk_gb }),
     { vcpus: 0, ram: 0, disk: 0 })
 
@@ -189,12 +190,12 @@ export default function NewSlice() {
           <p className="muted small">
             El VM Placement (BCDP v2) ubica cada VM según los recursos libres; una VM con servidor fijado en el editor se
             respeta. Si no hay capacidad, el slice se rechaza con el motivo. Ver <Link to="/recursos">Recursos</Link>.
-            {provider === 'linux' && ' Linux: imágenes CirrOS o Ubuntu.'}
+            {provider === 'linux' && ' Linux: imágenes CirrOS, Ubuntu o Alpine.'}
           </p>
           {needsGuest && (
             <fieldset className="panel-inner">
-              <legend>Acceso a las VMs Ubuntu</legend>
-              <p className="muted small">Se crea este usuario en cada VM Ubuntu (consola VNC y SSH). La contraseña no se
+              <legend>Acceso a las VMs Ubuntu y Alpine</legend>
+              <p className="muted small">Se crea este usuario en cada VM Ubuntu o Alpine (consola VNC y SSH). La contraseña no se
                 guarda: a las plataformas solo llega su hash. La llave SSH es opcional; sin ella se permite SSH con contraseña.</p>
               <div className="upload-grid">
                 <label>Usuario

@@ -57,7 +57,7 @@ class SliceCreate(BaseModel):
     spec: dict[str, Any] = Field(description="Especificación del slice (formato del platform-manager)")
     zone: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
                              description="Zona de disponibilidad (R4-I-04); sin ella, cualquier host del proveedor")
-    guest: GuestAccess | None = Field(default=None, description="Acceso a las VMs Ubuntu (Ex2); solo viaja el hash")
+    guest: GuestAccess | None = Field(default=None, description="Acceso a las VMs Ubuntu y Alpine (Ex2); solo viaja el hash")
 
 
 class SliceUpdate(BaseModel):

@@ -729,7 +729,7 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9_-]{0,30}$",
             "title": "Username",
-            "description": "Usuario que se crea en cada VM Ubuntu"
+            "description": "Usuario que se crea en cada VM Ubuntu o Alpine"
           },
           "password": {
             "type": "string",
@@ -849,7 +849,7 @@
                 "type": "null"
               }
             ],
-            "description": "Acceso a las VMs Ubuntu (Ex2); solo viaja el hash"
+            "description": "Acceso a las VMs Ubuntu y Alpine (Ex2); solo viaja el hash"
           }
         },
         "additionalProperties": false,
