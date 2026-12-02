@@ -73,6 +73,10 @@ export const Api = {
   }),
   // Monitoreo (D-13) y recursos (R4-I-01)
   monitoringState: (provider) => api('/v1/monitoring/state' + (provider ? '?provider=' + provider : '')),
+  // Observabilidad (solo administrador): alertas de Alertmanager y auditoría del IAM.
+  alerts: (state = 'active') => api('/v1/alerts?state=' + state),
+  audit: (limit = 100, offset = 0) => api(`/v1/iam/audit?limit=${limit}&offset=${offset}`),
+  users: () => api('/v1/iam/users'),
   monitoringHistory: (host, minutes = 60) => api(`/v1/monitoring/history?host=${encodeURIComponent(host)}&minutes=${minutes}`),
   // Editar un slice desplegado (R1B-I-13): spec completa nueva; nombre, proveedor y credenciales se conservan.
   updateSlice: (id, spec, zone) => api('/v1/slices/' + id, {

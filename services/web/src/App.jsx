@@ -10,6 +10,8 @@ import Topologies from './pages/Topologies.jsx'
 import TopologyEditor from './pages/TopologyEditor.jsx'
 import Images from './pages/Images.jsx'
 import Resources from './pages/Resources.jsx'
+import Alerts from './pages/Alerts.jsx'
+import Audit from './pages/Audit.jsx'
 import { canCreate } from './components.jsx'
 
 const ROLE_LABEL = { admin: 'Administrador', professor: 'Profesor', student: 'Alumno' }
@@ -41,6 +43,8 @@ function Shell({ user, children }) {
           {canCreate(user) && <NavLink to="/topologias">Topologías</NavLink>}
           <NavLink to="/imagenes">Imágenes</NavLink>
           <NavLink to="/recursos">Recursos</NavLink>
+          {user.role === 'admin' && <NavLink to="/alertas">Alertas</NavLink>}
+          {user.role === 'admin' && <NavLink to="/auditoria">Auditoría</NavLink>}
         </nav>
         <div className="who">
           <span className={'role role-' + user.role}>{ROLE_LABEL[user.role]}</span>
@@ -81,6 +85,8 @@ export default function App() {
         <Route path="/slices/:id" element={<SliceDetail user={user} />} />
         <Route path="/imagenes" element={<Images user={user} />} />
         <Route path="/recursos" element={<Resources />} />
+        <Route path="/alertas" element={user.role === 'admin' ? <Alerts /> : <Navigate to="/slices" replace />} />
+        <Route path="/auditoria" element={user.role === 'admin' ? <Audit /> : <Navigate to="/slices" replace />} />
         <Route path="/topologias" element={canCreate(user) ? <Topologies /> : <Navigate to="/slices" replace />} />
         <Route path="/topologias/nueva" element={canCreate(user) ? <TopologyEditor key="nueva" /> : <Navigate to="/slices" replace />} />
         <Route path="/topologias/:id" element={canCreate(user) ? <TopologyEditor /> : <Navigate to="/slices" replace />} />
