@@ -192,7 +192,7 @@ class Application:
             sid, sub = match.groups()
             row = s.get_slice(sid, owner, admin)
             if method == 'GET' and not sub:
-                return 200, row
+                return 200, self.with_image_names(row)
             if method == 'DELETE' and not sub:
                 return 202, s.mutate(sid, owner, admin, key, 'delete')
             if method == 'PUT' and not sub:   # editar un slice desplegado (R1B-I-13)
@@ -229,6 +229,19 @@ class Application:
             require(vm, 'VM inexistente', 404)
             return 200, self.backend.call(vm['worker'], 'guest_probe', sid=row['id'], vm_name=vm['name'], **body)
         raise Fault('Ruta o método inexistente', 404)
+
+    def with_image_names(self, row):
+        """En Linux la spec guarda la imagen por su SHA-256 (así la identifica el agente). Para mostrarla se agrega
+        `image_name` con el nombre del catálogo; la spec almacenada no cambia."""
+        vms = [v for v in (row.get('spec') or {}).get('vms') or [] if isinstance(v, dict)]
+        ids = sorted({v['image'] for v in vms if re.fullmatch(r'[0-9a-f]{64}', str(v.get('image', '')))})
+        if ids:
+            found = self.store.rows('SELECT id, name FROM images WHERE id IN (%s)' % ','.join('?' * len(ids)), tuple(ids))
+            names = {r['id']: r['name'] for r in found}
+            for v in vms:
+                if v.get('image') in names:
+                    v['image_name'] = names[v['image']]
+        return row
 
     def cached_linux_image(self, name):
         row = self.store.rows('SELECT id FROM images WHERE name=? ORDER BY created DESC', (name,))

@@ -99,7 +99,9 @@ export default function SliceDetail({ user }) {
       <div className="page-head">
         <div>
           <h1>{slice.name || 'Slice'} <StatusBadge status={slice.status} /></h1>
-          <p className="sub mono">{slice.id}</p>
+          <p className="sub small" title="Identificador único del slice (API, registros y nombre de las VMs en el hipervisor)">
+            ID del slice: <span className="mono">{slice.id}</span>
+          </p>
         </div>
         <div className="actions">
           {editable && !editing && <button className="ghost" onClick={() => setEditing(true)}>Editar slice</button>}
@@ -153,7 +155,8 @@ export default function SliceDetail({ user }) {
         <p className="progress">La operación está en curso; esta página se actualiza cada 3 segundos.</p>
       )}
 
-      <h2>Historial de la operación</h2>
+      <h2>Historial del slice</h2>
+      <p className="muted small">Eventos de todas sus operaciones (creación, cambios, consolas y borrado), del más antiguo al más reciente.</p>
       {slice.events.length === 0 ? <p className="muted">Sin eventos todavía.</p> : (
         <ol className="timeline">
           {slice.events.map((e) => (

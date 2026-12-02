@@ -356,6 +356,16 @@ class SliceFlowTests(unittest.TestCase):
         self.assertTrue(caps["features"]["slice_lifecycle"])
         self.assertFalse(caps["features"]["placement"])
 
+    def test_detail_shows_image_name_reported_by_platform(self):
+        # Linux: la plataforma guarda la imagen por su SHA-256 y agrega image_name para mostrarla.
+        status, accepted = self.create(self.prof)
+        self.assertEqual(status, 202, accepted)
+        sid = accepted["slice_id"]
+        self.platform.slices[sid]["spec"]["vms"][0].update(image="e" * 64, image_name="cirros-062")
+        status, detail = request(self.gw + "/v1/slices/" + sid, token=self.prof)
+        self.assertEqual(status, 200, detail)
+        self.assertEqual(detail["vms"][0]["image"], "cirros-062")
+
     def test_gateway_expone_metricas_red_por_plantilla_de_ruta(self):
         request(self.gw + "/v1/slices", token=self.prof)
         request(self.gw + "/v1/slices/" + "0" * 32, token=self.prof)

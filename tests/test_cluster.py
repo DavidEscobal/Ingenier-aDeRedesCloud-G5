@@ -293,6 +293,15 @@ class SecurityAndHTTPTests(Fixture):
             self.app.route('GET', '/v1/slices/' + job['slice_id'], {}, 'alumno', False, '')
         self.assertEqual(error.exception.status, 404)
 
+    def test_detail_shows_catalog_image_name_not_hash(self):
+        # Observación del JP: el detalle de un slice Linux mostraba el SHA-256 de la imagen en vez de su nombre.
+        job = self.ready()
+        status, row = self.app.route('GET', '/v1/slices/' + job['slice_id'], {}, 'profesor', True, '')
+        self.assertEqual(status, 200)
+        self.assertEqual({v['image_name'] for v in row['spec']['vms']}, {'test'})
+        self.assertEqual({v['image'] for v in row['spec']['vms']}, {self.image})          # la spec guardada no cambia
+        self.assertNotIn('image_name', json.dumps(self.store.get_slice(job['slice_id'])['spec']))
+
     def test_metrics_for_monitoring(self):
         job = self.ready()
         with self.assertRaises(Fault) as error:

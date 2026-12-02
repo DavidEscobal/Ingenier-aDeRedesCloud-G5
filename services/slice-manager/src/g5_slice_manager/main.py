@@ -555,7 +555,7 @@ async def get_slice(slice_id: SliceId, request: Request, token=Depends(credentia
     recent = [SliceEvent(**{k: e.get(k) for k in ("seq", "event", "detail", "timestamp")})
               for e in reversed(events[:50])] if isinstance(events, list) else []
     spec = state.get("spec") if isinstance(state.get("spec"), dict) else {}
-    vms = [VmView(name=v["name"], image=v.get("image"), vcpus=v.get("vcpus"), memory_mb=v.get("memory_mb"),
+    vms = [VmView(name=v["name"], image=v.get("image_name") or v.get("image"), vcpus=v.get("vcpus"), memory_mb=v.get("memory_mb"),
                   disk_gb=v.get("disk_gb"), host=v.get("host") or v.get("worker"), networks=[n.get("network") for n in v.get("nics", []) if n.get("network")])
            for v in spec.get("vms", []) if isinstance(v, dict) and v.get("name")]
     await retire_if_deleted(request, row, state.get("status"))
