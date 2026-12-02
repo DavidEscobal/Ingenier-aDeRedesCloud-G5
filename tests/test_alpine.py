@@ -20,7 +20,7 @@ class AlpineTests(unittest.TestCase):
         self.assertFalse(is_alpine('focal-server-cloudimg-amd64'))
 
     def test_openstack_config_uses_sh_wheel_doas_and_ip_commands_instead_of_netplan(self):
-        text = cloud_config(GUEST, 'vm4', ('fa:16:3e:00:00:01', 1400, '10.60.10.1'), ['fa:16:3e:00:00:02'],
+        text = cloud_config(GUEST, 'vm4', ('fa:16:3e:00:00:01', 1400, '10.60.10.1', '8.8.8.8'), ['fa:16:3e:00:00:02'],
                             internet=True, alpine=True)
         data = json.loads(text.split('\n', 1)[1])
         user = data['users'][0]
@@ -34,6 +34,7 @@ class AlpineTests(unittest.TestCase):
         self.assertIn('ip link set dev $n mtu 1400', script)
         self.assertIn('ip route replace default via 10.60.10.1 dev $n', script)
         self.assertIn('fa:16:3e:00:00:02" ] && ip -4 addr flush', script)
+        self.assertIn("grep -q '^nameserver' /etc/resolv.conf 2>/dev/null || echo 'nameserver 8.8.8.8' > /etc/resolv.conf", script)
         self.assertNotIn('netplan', text)
         self.assertNotIn('packages', data)                                 # OVS se instala a mano (paso 15.b)
         # Ubuntu no cambia

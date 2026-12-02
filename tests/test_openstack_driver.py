@@ -269,6 +269,7 @@ class OpenStackDriverTests(OpenStackFixture):
         # 01/12: la subred del circuito lleva el gateway de external; así toda VM (también CirrOS) recibe su ruta
         circuit_subnet = next(x for x in self.cloud.subnets.values() if x['network_id'] == inet['network_id'])
         self.assertEqual(circuit_subnet['gateway_ip'], '10.60.10.1')
+        self.assertEqual(circuit_subnet['dns_nameservers'], ['8.8.8.8'])   # 02/12: DNS para Alpine (config drive)
         self.assertEqual(inet['mac_address'], lease['mac_address'])        # el DHCP del headnode reconoce la MAC
         self.assertIn(inet['id'], servers()['vm4']['ports'][:1])            # primera NIC: ruta por defecto
         self.assertIn('OS_PARALLEL', events)

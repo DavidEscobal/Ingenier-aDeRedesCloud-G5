@@ -63,12 +63,17 @@ def alpine_user(guest):
 def alpine_network(mtu=None, unaddressed=()):
     """Red de Alpine sin netplan: MTU y ruta por defecto de la NIC de Internet, sin IPv4 en los enlaces «sin IP».
 
-    `mtu`: (MAC, MTU[, gateway]) de la NIC de Internet. Comandos `ip` por MAC: en cada arranque (bootcmd) y al final
-    del primero (runcmd), cuando ifupdown ya aplicó la configuración del config drive."""
+    `mtu`: (MAC, MTU[, gateway[, dns]]) de la NIC de Internet. Comandos `ip` por MAC: en cada arranque (bootcmd) y al
+    final del primero (runcmd), cuando ifupdown ya aplicó la configuración del config drive. Si /etc/resolv.conf queda
+    sin servidores, se usa `dns` (respaldo; la subred del circuito ya lo lleva)."""
     lines = ['set +e']
     if mtu:
         mac, value = mtu[0], mtu[1]
         gateway = mtu[2] if len(mtu) > 2 else None
+        dns = mtu[3] if len(mtu) > 3 else None
+        if dns:
+            lines.append("grep -q '^nameserver' /etc/resolv.conf 2>/dev/null || echo 'nameserver %s' > /etc/resolv.conf"
+                         % ipaddress.IPv4Address(dns))
         require(MAC.fullmatch(mac) and type(value) is int and (value == 0 or 576 <= value <= 9000), 'MTU o MAC inválidos')
         actions = ('ip link set dev $n mtu %d; ' % value) if value else ''
         if gateway:
@@ -206,7 +211,7 @@ def cloud_config(guest, hostname, mtu=None, unaddressed=(), ovs_bridge=False, in
             # Sin clave SSH, la contraseña es la única forma de entrar por SSH desde otras VMs del slice.
             'ssh_pwauth': not guest['ssh_authorized_keys'], 'disable_root': True, 'chpasswd': {'expire': False},
             'package_update': False, 'package_upgrade': False}
-    commands = ([mtu_commands(*mtu)] if mtu else []) + ([flush_commands(unaddressed)] if unaddressed else [])
+    commands = ([mtu_commands(*mtu[:3])] if mtu else []) + ([flush_commands(unaddressed)] if unaddressed else [])
     if ovs_bridge:
         if internet:
             data['packages'] = ['openvswitch-switch']

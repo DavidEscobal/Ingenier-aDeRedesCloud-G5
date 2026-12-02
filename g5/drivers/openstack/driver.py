@@ -352,6 +352,11 @@ class OpenStackDriver(ProviderDriver):
                                                      segment=external)}
         plan['fabric_physnet'] = cfg['physnet']
 
+    def external_dns(self, subnet):
+        """DNS de la red external para la subred del circuito (02/12: Alpine toma la IP fija del config drive y,
+        sin DNS en esa subred, quedaba sin /etc/resolv.conf). Si external no tiene, el de la configuración."""
+        return list((subnet or {}).get('dns_nameservers') or self.os_cfg.get('external_dns', ['8.8.8.8']))
+
     def connect_internet(self, ctx, plan):
         switch = self.cfg['central_fabric']['openstack']['name']
         for vm in plan['vms']:
@@ -717,7 +722,7 @@ class OpenStackDriver(ProviderDriver):
         external, groups = (self.external_access(ctx, plan, pid) if any(v.get('internet') for v in plan['vms'])
                             else (None, {}))
         subnets = {}
-        def network(key, cidr, vlan=None, gateway=None):
+        def network(key, cidr, vlan=None, gateway=None, dns=()):
             name = 'g5-%s-%s' % (ctx.sid[:8], key)
             body = {'name': name, 'port_security_enabled': False}
             if vlan is not None:
@@ -733,7 +738,8 @@ class OpenStackDriver(ProviderDriver):
                                  lambda: self.find('network', '/v2.0/subnets', 'subnets', pid, name=name, network_id=n['id']),
                                  lambda: self.call('POST', 'network', '/v2.0/subnets', {'subnet': {
                                      'name': name, 'network_id': n['id'], 'ip_version': 4, 'cidr': cidr,
-                                     'gateway_ip': gateway, 'enable_dhcp': False}}, pid)['subnet'])
+                                     'gateway_ip': gateway, 'enable_dhcp': False,
+                                     **({'dns_nameservers': list(dns)} if dns else {})}}, pid)['subnet'])
             return n['id'], subnet['id']
 
         cidrs = {n['name']: n.get('cidr') or filler[n['name']] for n in plan['networks']}
@@ -761,7 +767,7 @@ class OpenStackDriver(ProviderDriver):
                     subnets[v] = network('c%d' % v, cidrs[key], v)
                 if vm.get('internet'):
                     v = vm['external_vlan']
-                    subnets[v] = network('c%d' % v, external_subnet['cidr'], v, external_subnet.get('gateway_ip'))
+                    subnets[v] = network('c%d' % v, external_subnet['cidr'], v, external_subnet.get('gateway_ip'), self.external_dns(external_subnet))
             fabric.connect(self.backend, plan)
         else:
             for key, cidr in cidrs.items():
@@ -774,7 +780,7 @@ class OpenStackDriver(ProviderDriver):
                 for vm in plan['vms']:
                     if vm.get('inet_circuit'):
                         v = vm['external_vlan']
-                        subnets[v] = network('c%d' % v, external_subnet['cidr'], v, external_subnet.get('gateway_ip'))
+                        subnets[v] = network('c%d' % v, external_subnet['cidr'], v, external_subnet.get('gateway_ip'), self.external_dns(external_subnet))
                 self.connect_internet(ctx, plan)
         ctx.event('OS_NETWORKS', ', '.join(sorted(cidrs)))
         if filler:
@@ -815,7 +821,8 @@ class OpenStackDriver(ProviderDriver):
                 if vm.get('external_vlan') or (self.os_cfg.get('external_mtu', 1400) and port.get('mac_address')):
                     # Ubuntu: la red del circuito no tiene gateway; la ruta por defecto va explícita (29/11, n2)
                     gateway = (external_subnet or {}).get('gateway_ip') if vm.get('external_vlan') else None
-                    inet_mtu = (port['mac_address'].lower(), int(self.os_cfg.get('external_mtu', 1400)), gateway)
+                    inet_mtu = (port['mac_address'].lower(), int(self.os_cfg.get('external_mtu', 1400)), gateway,
+                                (self.external_dns(external_subnet) if gateway else [None])[0])
             switching = set(self.switch_capable(plan).get(vm['name'], ()))
             for nic in vm['nics']:
                 net_id, subnet_id = subnets[nic.get('wire_vlan', nic['network'])]
