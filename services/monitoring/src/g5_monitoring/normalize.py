@@ -35,6 +35,21 @@ def linux_hosts(rows, now):
     return hosts
 
 
+def openstack_cpu_real(load, vm_usage):
+    """CPU real del compute en centésimas, a partir de lo que G5 puede medir sin acceso a los workers:
+
+    - la carga de 1 minuto del compute (`uptime` vía Nova): cubre todo el host, incluidas las VMs de otros grupos;
+      una vCPU ocupada al 100 % suma ~1,0, pero tarda ~1 min en reflejarse;
+    - el CPU medido de cada VM de G5 (diagnósticos de Nova, delta entre dos muestras): reacciona en una muestra.
+
+    Se toma el mayor de los dos. Sin carga no hay visión del host completo: None (el placement usa la demanda
+    completa de lo comprometido, el supuesto conservador)."""
+    if not load or load[0] is None:
+        return None
+    measured = sum(v.get("cpu_cent") or 0 for v in vm_usage or [])
+    return max(round(100 * float(load[0])), int(measured))
+
+
 def openstack_hosts(block, measured_at, now):
     hosts = []
     for r in (block or {}).get("hosts", []):
@@ -52,9 +67,8 @@ def openstack_hosts(block, measured_at, now):
             "vcpus_used": int(r.get("vcpus_used") or 0), "ram_used_mb": int(r.get("memory_mb_used") or 0),
             "disk_used_mb": max(0, used_disk), "vms": int(r.get("running_vms") or 0),
             "occupied": int(r.get("running_vms") or 0) > 0,
-            # CPU real del compute: sin dato (es compartido y no hay acceso a los workers); el placement usa la
-            # demanda completa. Sí hay uso medido de cada VM de G5 (diagnósticos de Nova) y la carga del compute.
-            "cpu_real_cent": None,
+            # CPU real del compute (placement: límite del 85 %): carga del host y uso medido de las VMs de G5.
+            "cpu_real_cent": openstack_cpu_real(r.get("load"), r.get("vm_usage")),
             "memory_total_mb": None, "memory_available_mb": None,
             "disk_free_mb": None if least is None else int(least * GIB), "load": r.get("load"),
             "vm_usage": r.get("vm_usage") or [], "measured_at": measured_at,

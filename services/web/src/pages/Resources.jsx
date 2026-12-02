@@ -28,7 +28,7 @@ function Health({ host }) {
   return <span className="badge badge-bad" title={host.error || ''}>{host.error ? 'No disponible' : 'Sin datos'}</span>
 }
 
-// OpenStack: sin CPU real del compute; se muestra la CPU medida de las VMs de G5 y la carga del compute.
+// OpenStack sin carga del compute: se muestra la CPU medida de las VMs de G5 (el placement usa la demanda completa).
 function VmsCpu({ host }) {
   const measured = (host.vm_usage || []).filter((v) => v.cpu_cent != null)
   const load = host.load?.[0]
@@ -73,7 +73,7 @@ function History({ host, onClose }) {
         <>
           <p className="muted small">
             CPU real (centésimas de CPU), {data.points.length} muestras.
-            {last && host.provider === 'openstack' && ' En OpenStack la curva es la CPU medida de las VMs de G5 (diagnósticos de Nova); la del compute completo no está disponible y el placement usa la demanda completa.'}
+            {last && host.provider === 'openstack' && ' En OpenStack la CPU real del compute es la mayor entre su carga de 1 minuto y la CPU medida de las VMs de G5 (diagnósticos de Nova); sin carga, el placement usa la demanda completa.'}
           </p>
           <Sparkline points={data.points} />
         </>

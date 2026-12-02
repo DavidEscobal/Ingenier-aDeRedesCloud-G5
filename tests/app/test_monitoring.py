@@ -59,9 +59,19 @@ class Normalize(unittest.TestCase):
         self.assertEqual(w1["zone"], "zona-a")
         self.assertEqual(w1["disk_used_mb"], 2 * 1024)       # manda lo comprometido en Nova (local_gb_used)
         self.assertEqual(w1["disk_free_mb"], 1024)           # disk_available_least solo se informa
-        self.assertIsNone(w1["cpu_real_cent"])              # el compute completo sigue sin dato (placement)
+        self.assertEqual(w1["cpu_real_cent"], 80)           # max(carga 0,8 → 80, VMs de G5 medidas 80)
         self.assertEqual((w1["load"], w1["vm_usage"][0]["cpu_cent"]), ([0.8, 0.5, 0.3], 80))   # Nova: VMs de G5
         self.assertFalse(w2["healthy"]); self.assertEqual(w2["vm_usage"], [])
+        self.assertIsNone(w2["cpu_real_cent"])              # sin carga del compute: demanda completa en el placement
+
+    def test_cpu_real_openstack_carga_del_host_y_vms_de_g5(self):
+        from g5_monitoring.normalize import openstack_cpu_real
+        vm = lambda cent: {"cpu_cent": cent}
+        self.assertEqual(openstack_cpu_real([0.1, 0.1, 0.1], []), 10)                  # compute en reposo
+        self.assertEqual(openstack_cpu_real([2.6, 1.0, 0.4], [vm(5)]), 260)            # VMs de otros grupos estresadas
+        self.assertEqual(openstack_cpu_real([0.4, 0.2, 0.1], [vm(98), vm(97)]), 195)   # stress-ng recién iniciado en G5
+        self.assertEqual(openstack_cpu_real([0.3, 0.2, 0.1], [vm(None)]), 30)          # primera muestra de la VM
+        self.assertIsNone(openstack_cpu_real(None, [vm(98)]))                          # sin visión del host completo
 
 
 class Api(unittest.TestCase):
