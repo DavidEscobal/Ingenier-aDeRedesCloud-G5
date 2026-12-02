@@ -44,6 +44,42 @@ class CentralSwitchTests(unittest.TestCase):
                 agent.gateway_data('a'*32)
                 gateway.assert_called_once_with('a'*32)
 
+    def test_internet_circuits_only_reach_the_headnode(self):
+        # 01/12: dos circuitos de Internet en el mismo compute (732 y 733). El broadcast de uno ya no se inunda al
+        # otro (volvía por el mismo enlace y el laboratorio descartaba la respuesta DHCP); lo demás sigue en NORMAL.
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = Agent(dict(role='switch', name='ovs2', bridge='g5-l2', state_dir=tmp, external_tag=2100,
+                               external_port='g5ext'))
+            vlans = {'g5c732': ('access', {2100}, set()), 'g5c733': ('access', {2100}, set()),
+                     'g5c501': ('access', {2001}, set()), 'g5ext': ('access', {2100}, set())}
+            ofport = {'g5c732': '49', 'g5c733': '2', 'g5ext': '7'}
+            calls = []
+
+            def fake(*args, **kw):
+                calls.append((args, kw.get('input')))
+                if args[:2] == ('ovs-vsctl', 'list-ports'):
+                    return '\n'.join(vlans)
+                if args[:3] == ('ovs-vsctl', 'get', 'Interface'):
+                    return ofport[args[3]]
+                return ''
+            with patch('g5.agent.port_vlans', return_value=vlans), patch('g5.agent.output', side_effect=fake):
+                self.assertEqual(agent.isolate_external(), 2)
+            flows = next(i for a, i in calls if 'add-flows' in a).splitlines()
+            self.assertEqual(flows, ['cookie=0x6735657874,table=0,priority=100,in_port=49,actions=output:7',
+                                     'cookie=0x6735657874,table=0,priority=100,in_port=2,actions=output:7'])
+            self.assertIn((('ovs-ofctl', 'del-flows', 'g5-l2', 'cookie=0x6735657874/-1'), None), calls)
+            # el chequeo de «solo NORMAL» tolera estos flujos y ningún otro
+            normal = ' cookie=0x0, duration=1s, table=0, n_packets=0, priority=0 actions=NORMAL'
+            ours = ' cookie=0x6735657874, duration=1s, table=0, priority=100,in_port=49 actions=output:7'
+            other = ' cookie=0x1, duration=1s, table=0, priority=50,in_port=3 actions=drop'
+            for dump, ok in (([normal, ours], True), ([normal, ours, other], False)):
+                with patch('g5.agent.output', side_effect=lambda *a, **k: '' if a[1] == 'get-controller' else '\n'.join(dump)):
+                    if ok:
+                        agent.check_normal_bridge('g5-l2')
+                    else:
+                        with self.assertRaises(AgentError):
+                            agent.check_normal_bridge('g5-l2')
+
     def test_shared_trunk_provision_preserves_existing_tenant_vlans(self):
         cfg = dict(role='switch', name='ovs1', bridge='g5-l2', segment_range=[301, 310],
                    circuits=[dict(host='server1', uplink='eth1', port='g5c101', vlan=101),

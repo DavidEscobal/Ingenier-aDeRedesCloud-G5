@@ -29,6 +29,9 @@ else:  # El wrapper usa python -I; el instalador coloca ambos módulos en este d
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from traffic_rules import circuit_flows
 
+EXTERNAL_ISOLATION = '0x6735657874'   # 'g5ext': flujos que aíslan los circuitos de Internet en ovs2
+
+
 class AgentError(Exception):
     pass
 
@@ -581,7 +584,8 @@ class Agent:
 
     def check_normal_bridge(self, bridge):
         ensure(not output('ovs-vsctl', 'get-controller', bridge), 'El bridge tiene controlador externo: ' + bridge)
-        flows = [line for line in output('ovs-ofctl', 'dump-flows', bridge).splitlines() if 'actions=' in line]
+        flows = [line for line in output('ovs-ofctl', 'dump-flows', bridge).splitlines()
+                 if 'actions=' in line and 'cookie=%s,' % EXTERNAL_ISOLATION not in line]
         ensure(len(flows) == 1 and re.search(r'priority=0\s+actions=NORMAL$', flows[0]),
                'El bridge dedicado requiere conmutación NORMAL sin reglas adicionales')
 
@@ -657,10 +661,38 @@ class Agent:
                    output('ovs-vsctl', 'get', 'Interface', name, 'type').strip('"') == 'patch',
                    'Puerto OpenFlow de filtro incorrecto')
 
+    def isolate_external(self):
+        """Circuitos de Internet aislados entre sí (01/12, n1 sin DHCP).
+
+        Todos los circuitos de Internet comparten el segmento externo del bridge lógico. Con NORMAL, el broadcast de
+        una VM se inundaba a los demás circuitos, y si otro estaba en el mismo compute la trama volvía por el mismo
+        enlace: la red del laboratorio aprendía la MAC del lado de ovs2 y descartaba la respuesta DHCP. Lo que entra
+        por un circuito de Internet sale solo hacia el headnode (como una private VLAN); el resto sigue en NORMAL."""
+        if self.cfg.get('external_tag') is None:
+            return 0
+        bridge = self.cfg['bridge']
+        external = (self.cfg.get('external_circuit') or {}).get('port') or self.cfg.get('external_port')
+        rules = port_vlans()
+        ports = sorted(p for p in output('ovs-vsctl', 'list-ports', bridge).splitlines()
+                       if p != external and rules.get(p, (None, set()))[:2] == ('access', {tag(self.cfg['external_tag'])}))
+        flows = []
+        if external and ports:
+            out = output('ovs-vsctl', 'get', 'Interface', external, 'ofport')
+            ensure(out.isdigit() and int(out) > 0, 'Puerto externo sin número OpenFlow')
+            for p in ports:
+                ofport = output('ovs-vsctl', 'get', 'Interface', p, 'ofport')
+                ensure(ofport.isdigit() and int(ofport) > 0, 'Circuito sin número OpenFlow: ' + p)
+                flows.append('cookie=%s,table=0,priority=100,in_port=%s,actions=output:%s' % (EXTERNAL_ISOLATION, ofport, out))
+        output('ovs-ofctl', 'del-flows', bridge, 'cookie=%s/-1' % EXTERNAL_ISOLATION)
+        if flows:
+            output('ovs-ofctl', 'add-flows', bridge, '-', input=''.join(f + '\n' for f in flows))
+        return len(flows)
+
     def restore_filters(self):
         ensure(self.cfg['role'] == 'switch' and self.cfg.get('circuits'), 'Se requiere un OVS central')
         with self.lock('fabric'):
             self.replay_filters()
+            self.isolate_external()
         return {'ok': True}
 
     def replay_filters(self):
@@ -741,6 +773,7 @@ class Agent:
                     self.prepare_filter(sid, a)
             if changes:
                 output('ovs-vsctl', '--timeout=8', *changes)
+            self.isolate_external()
         return {'connected': len(attachments)}
 
     def circuit_disconnect(self, sid, **_):
@@ -776,6 +809,7 @@ class Agent:
                 if changes:
                     output('ovs-vsctl', '--timeout=8', *changes)
                 path.unlink()
+            self.isolate_external()
         return {'disconnected': True}
 
     def fabric_add(self, sid, svid=None, svids=None, **_):
