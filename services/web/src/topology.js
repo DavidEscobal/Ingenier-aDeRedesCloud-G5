@@ -90,6 +90,38 @@ export function fromFlow(nodes, edges, name, description = '') {
   }
 }
 
+// Enlaces "flotantes": cada enlace sale del punto del borde que mira hacia el otro nodo (no de un punto fijo).
+// box = { x, y, width, height, round }: VM = círculo inscrito arriba (round), bus = rectángulo.
+export function borderPoint(box, toward) {
+  const cx = box.x + box.width / 2
+  const cy = box.y + (box.round ? box.width / 2 : box.height / 2)
+  const dx = toward.x - cx
+  const dy = toward.y - cy
+  if (!dx && !dy) return { x: cx, y: cy }
+  if (box.round) {
+    const r = box.width / 2
+    const d = Math.hypot(dx, dy)
+    return { x: cx + (dx / d) * r, y: cy + (dy / d) * r }
+  }
+  const scale = Math.min(Math.abs((box.width / 2) / (dx || 1e-9)), Math.abs((box.height / 2) / (dy || 1e-9)))
+  return { x: cx + dx * scale, y: cy + dy * scale }
+}
+
+export function boxCenter(box) {
+  return { x: box.x + box.width / 2, y: box.y + (box.round ? box.width / 2 : box.height / 2) }
+}
+
+// Extremos del enlace entre dos nodos, de borde a borde.
+export function floatingEnds(a, b) {
+  return [borderPoint(a, boxCenter(b)), borderPoint(b, boxCenter(a))]
+}
+
+// Nombre visible de un enlace: la red del slice (sin el prefijo interno net:) o el id del segmento.
+export function linkLabel(edge) {
+  if (edge.data?.bus) return ''
+  return String(edge.data?.label || edge.data?.segment || edge.id).replace(/^net:/, '')
+}
+
 function round(p) {
   return { x: Math.round(p.x), y: Math.round(p.y) }
 }

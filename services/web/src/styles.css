@@ -141,11 +141,28 @@ input:focus, select:focus { outline: 2px solid #9cc3e4; border-color: var(--bran
 .problems { margin: 14px 0 0; padding: 10px 12px 10px 28px; background: var(--wait-bg); color: var(--wait-fg); border-radius: var(--radius); font-size: 12px; }
 .canvas { position: relative; height: 680px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
 .canvas-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; font-size: 14px; }
-.vm-node { background: #fff; border: 1.5px solid #9db7cc; border-radius: 10px; padding: 8px 12px; min-width: 120px; text-align: center; box-shadow: 0 1px 3px rgba(15, 61, 94, 0.08); }
-.vm-node.selected { border-color: var(--brand-2); box-shadow: 0 0 0 3px rgba(27, 95, 140, 0.18); }
-.vm-icon { color: var(--brand-2); font-size: 16px; line-height: 1; }
-.vm-name { font-weight: 600; font-size: 13px; margin-top: 2px; }
-.vm-meta { font-size: 10px; color: var(--muted); margin-top: 2px; white-space: nowrap; }
+/* Topología: VM = círculo; enlaces de borde a borde; el nodo enfocado resalta sus enlaces y atenúa el resto. */
+.vm-node { position: relative; width: 60px; }
+.vm-circle { width: 60px; height: 60px; border-radius: 50%; background: #fff; border: 2px solid #9db7cc; display: grid; place-items: center; box-shadow: 0 1px 3px rgba(15, 61, 94, 0.1); transition: border-color .15s, box-shadow .15s; }
+.vm-node.selected .vm-circle { border-color: var(--brand-2); box-shadow: 0 0 0 4px rgba(27, 95, 140, 0.18); }
+.vm-node.focus .vm-circle { border-color: var(--brand-2); }
+.vm-name { font-weight: 600; font-size: 12px; max-width: 52px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vm-tags { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); margin-top: 3px; display: flex; gap: 3px; white-space: nowrap; pointer-events: none; }
+.vm-tag { font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 8px; }
+.tag-ovs { background: var(--wait-bg); color: var(--wait-fg); }
+.tag-inet { background: var(--ok-bg); color: var(--ok-fg); }
+.vm-card { display: none; position: absolute; left: calc(100% + 10px); top: 0; flex-direction: column; gap: 2px; background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 11px; color: var(--text); white-space: nowrap; box-shadow: 0 4px 12px rgba(15, 61, 94, 0.15); pointer-events: none; }
+.vm-node:hover .vm-card { display: flex; }
+.react-flow__node:hover { z-index: 1000 !important; }
+.vm-node.dim, .bus-node.dim { opacity: 0.3; }
+.vm-node, .bus-node { transition: opacity .15s; }
+.vm-node .react-flow__handle { opacity: 0.45; }
+.vm-node:hover .react-flow__handle, .vm-node.selected .react-flow__handle { opacity: 1; }
+.react-flow__handle.port-hidden { opacity: 0; pointer-events: none; }
+.react-flow__edge-path.edge-lit { stroke: var(--brand-2); stroke-width: 3; }
+.react-flow__edge-path.edge-faded { opacity: 0.22; }
+.edge-label { position: absolute; pointer-events: none; background: #fff; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 1px 7px; font-size: 11px; font-family: ui-monospace, Consolas, monospace; white-space: nowrap; }
+.edge-label.selected { border-color: var(--danger); color: var(--danger); }
 .bus-node { background: var(--accent); color: #fff; border-radius: 6px; padding: 6px 18px; min-width: 220px; text-align: center; font-size: 12px; font-weight: 600; border: 2px solid transparent; }
 .bus-node.selected { border-color: var(--brand); }
 .react-flow__handle { width: 10px; height: 10px; background: var(--brand-2); border: 2px solid #fff; }
@@ -157,8 +174,6 @@ input:focus, select:focus { outline: 2px solid #9cc3e4; border-color: var(--bran
 .slice-preview .panel { min-width: 0; overflow-x: auto; }
 .canvas.topology-viewer { height: clamp(300px, 44vh, 460px); }
 .table + .topology-viewer { margin-top: 14px; }
-.topology-viewer .vm-node { width: 154px; }
-.topology-viewer .vm-meta { white-space: normal; overflow-wrap: anywhere; }
 .topology-viewer .react-flow__handle { pointer-events: none; }
 .topology-viewer .bus-node { min-width: 120px; max-width: 154px; overflow-wrap: anywhere; }
 .topology-viewer .react-flow__minimap svg { width: 120px; height: 90px; }

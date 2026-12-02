@@ -52,7 +52,7 @@ def generate(kind, n, name=None, prefix="n", image="cirros", size="small"):
         if kind == "anillo":
             segments.append(_link(ids[-1], ids[0]))
     elif kind == "malla":
-        r = 80 + 30 * n
+        r = 100 + 35 * n   # más aire entre VMs: en la malla todos los enlaces se cruzan en el centro
         coords = [(r + 80 + r * math.cos(2 * math.pi * i / n - math.pi / 2),
                    r + 60 + r * math.sin(2 * math.pi * i / n - math.pi / 2)) for i in range(n)]
         segments = [_link(ids[i], ids[j]) for i in range(n) for j in range(i + 1, n)]
