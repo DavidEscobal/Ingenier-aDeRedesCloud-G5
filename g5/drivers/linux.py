@@ -71,8 +71,8 @@ def validate_spec(spec, config):
         guest = vm.get('guest')
         if guest is not None:
             fields(guest, ('os', 'username', 'password_hash', 'ssh_authorized_keys'), ('os',))
-            require(guest['os'] in ('ubuntu', 'cirros'), 'SO invitado no admitido')
-            if guest['os'] == 'ubuntu':
+            require(guest['os'] in ('ubuntu', 'alpine', 'cirros'), 'SO invitado no admitido')
+            if guest['os'] in ('ubuntu', 'alpine'):
                 require(isinstance(guest.get('username'), str) and re.fullmatch(r'[a-z][a-z0-9_-]{0,30}', guest['username']), 'Usuario Ubuntu requerido')
                 require(isinstance(guest.get('password_hash'), str) and re.fullmatch(r'\$6\$[a-zA-Z0-9./]{1,16}\$[a-zA-Z0-9./]{86}', guest['password_hash']), 'Hash SHA512 crypt requerido para consola Ubuntu')
                 keys = guest.get('ssh_authorized_keys', [])

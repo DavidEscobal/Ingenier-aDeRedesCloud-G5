@@ -18,7 +18,7 @@ import ipaddress
 import time
 import urllib.parse
 import uuid
-from ...guest import is_ubuntu, user_data, validate_access
+from ...guest import is_alpine, is_ubuntu, user_data, validate_access
 from ...model import Fault, require, integer, slug, display_name, fields
 from ..base import ProviderDriver
 from .. import fabric
@@ -851,7 +851,8 @@ class OpenStackDriver(ProviderDriver):
             # (sin router no hay servicio de metadatos; la IP fija del puerto llega en network_data.json).
             # La NIC de salida usa un MTU menor que el anunciado por la red provider (ver guest.mtu_commands).
             boot = ({'user_data': user_data(plan['guest'], vm['name'], inet_mtu, unaddressed,
-                                              vm.get('ovs_bridge', False), vm.get('internet', False)), 'config_drive': True}
+                                              vm.get('ovs_bridge', False), vm.get('internet', False),
+                                              is_alpine(vm['image'])), 'config_drive': True}
                     if plan.get('guest') else {})
             created = self.ensure(ctx, 'server', vm['name'],
                                   lambda: self.find('compute', '/servers', 'servers', pid, name='^%s$' % vm['os_name']),

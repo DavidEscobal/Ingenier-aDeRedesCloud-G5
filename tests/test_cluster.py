@@ -807,7 +807,7 @@ class AgentTests(Fixture):
         meta = json.loads(docs['meta-data'])  # CirrOS 0.6 exige JSON (json2fstree)
         self.assertEqual(meta, {'instance-id': plan['id'] + '-' + vm['name'], 'local-hostname': vm['name']})
         source = (ROOT / 'g5/agent.py').read_text(encoding='utf-8')
-        self.assertIn("in ('ubuntu', 'cirros') else None", source)
+        self.assertIn("in ('ubuntu', 'alpine', 'cirros') else None", source)
         self.assertIn('virtio-rng-pci', source, 'entropía para no esperar ~60 s en el arranque')
         self.assertIn("guest_boot_timeout', 420", source, 'un solo intento cubre el arranque completo')
 

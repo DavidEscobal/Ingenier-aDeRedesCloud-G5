@@ -13,7 +13,7 @@ El editor de topologías no conoce detalles del clúster Linux; aquí se complet
   del laboratorio para no unir VMs que el dibujo no une; la ruta por defecto sale solo por esa NIC.
 """
 import copy
-from ..guest import is_ubuntu, validate_access
+from ..guest import is_alpine, is_ubuntu, validate_access
 from ..model import Fault
 
 
@@ -56,12 +56,13 @@ def adapt(spec, workers, resolve_image):
         name = vm['image']
         if 'cirros' in name:
             guest = {'os': 'cirros'}
-        elif is_ubuntu(name):
+        elif is_ubuntu(name) or is_alpine(name):
             if access is None:
-                raise Fault('La VM %s usa Ubuntu: indique usuario y contraseña de acceso a las VMs' % vm.get('name'))
-            guest = dict(access, os='ubuntu')
+                raise Fault('La VM %s usa %s: indique usuario y contraseña de acceso a las VMs'
+                            % (vm.get('name'), 'Alpine' if is_alpine(name) else 'Ubuntu'))
+            guest = dict(access, os='alpine' if is_alpine(name) else 'ubuntu')
         else:
-            raise Fault('Linux admite imágenes CirrOS o Ubuntu (%s)' % name, 409)
+            raise Fault('Linux admite imágenes CirrOS, Ubuntu o Alpine (%s)' % name, 409)
         if name not in images:
             images[name] = resolve_image(name)
         vm['image'] = images[name]

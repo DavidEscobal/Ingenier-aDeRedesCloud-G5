@@ -189,6 +189,16 @@ def cloud_documents(plan, vm, mtu):
             'runcmd': [['sysctl', '-p', '/etc/sysctl.d/99-ex1-no-forward.conf'],
                        ['systemctl', 'enable', '--now', 'ssh'],
                        ['systemctl', 'enable', '--now', 'getty@tty1.service']]}
+    if guest.get('os') == 'alpine':
+        # Alpine (OpenRC, sin bash ni sudo): /bin/sh, grupo wheel y doas, con un `sudo` mínimo que lo llama.
+        user.update(shell='/bin/sh', groups=['wheel'])
+        user.pop('sudo')
+        data['write_files'] += [{'path': '/etc/doas.d/20-g5.conf', 'permissions': '0600',
+                                 'content': 'permit nopass %s\n' % guest['username']},
+                                {'path': '/usr/local/bin/sudo', 'permissions': '0755',
+                                 'content': '#!/bin/sh\nexec doas "$@"\n'}]
+        data['runcmd'] = [['sysctl', '-p', '/etc/sysctl.d/99-ex1-no-forward.conf'],
+                          ['rc-update', 'add', 'sshd', 'default'], ['rc-service', 'sshd', 'start']]
     if vm.get('ovs_bridge'):
         if vm['internet']:
             data['packages'] = ['openvswitch-switch']
@@ -1397,7 +1407,7 @@ class Agent:
             user = pwd.getpwnam(self.cfg['qemu_user'])
             os.chown(str(directory), user.pw_uid, user.pw_gid); os.chmod(str(directory), 0o750)
             os.chown(str(disk), user.pw_uid, user.pw_gid); os.chmod(str(disk), 0o600)
-        seed = self.cloud_seed(plan, vm, directory) if vm.get('guest', {}).get('os') in ('ubuntu', 'cirros') else None
+        seed = self.cloud_seed(plan, vm, directory) if vm.get('guest', {}).get('os') in ('ubuntu', 'alpine', 'cirros') else None
         argv = ['qemu-system-x86_64', '-name', token, '-enable-kvm', '-m', str(vm['memory_mb']),
                 '-smp', str(vm['vcpus']), '-drive', 'file=%s,format=qcow2,if=virtio' % disk,
                 # Entropía del host: sin ella CirrOS espera ~60 s ("crng init done") antes de iniciar servicios.

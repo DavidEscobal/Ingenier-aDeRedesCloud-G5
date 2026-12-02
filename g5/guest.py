@@ -40,6 +40,48 @@ def is_ubuntu(image):
     return isinstance(image, str) and bool(UBUNTU_NAMES.search(image))
 
 
+# Alpine cloud (variante cloud-init), sugerida por el profesor por su tamaño (~160 MB, disco de 1 GB).
+ALPINE_NAMES = re.compile(r'alpine', re.I)
+
+
+def is_alpine(image):
+    return isinstance(image, str) and bool(ALPINE_NAMES.search(image))
+
+
+def alpine_files(username):
+    """Alpine no trae sudo: doas para el usuario y un `sudo` mínimo que lo llama (mismos comandos de las guías)."""
+    return [{'path': '/etc/doas.d/20-g5.conf', 'permissions': '0600', 'content': 'permit nopass %s\n' % username},
+            {'path': '/usr/local/bin/sudo', 'permissions': '0755', 'content': '#!/bin/sh\nexec doas "$@"\n'}]
+
+
+def alpine_user(guest):
+    """Usuario cloud-init en Alpine: /bin/sh y grupo wheel (no trae bash ni sudo)."""
+    return {'name': guest['username'], 'shell': '/bin/sh', 'groups': ['wheel'], 'lock_passwd': False,
+            'passwd': guest['password_hash'], 'ssh_authorized_keys': list(guest.get('ssh_authorized_keys', []))}
+
+
+def alpine_network(mtu=None, unaddressed=()):
+    """Red de Alpine sin netplan: MTU y ruta por defecto de la NIC de Internet, sin IPv4 en los enlaces «sin IP».
+
+    `mtu`: (MAC, MTU[, gateway]) de la NIC de Internet. Comandos `ip` por MAC: en cada arranque (bootcmd) y al final
+    del primero (runcmd), cuando ifupdown ya aplicó la configuración del config drive."""
+    lines = ['set +e']
+    if mtu:
+        mac, value = mtu[0], mtu[1]
+        gateway = mtu[2] if len(mtu) > 2 else None
+        require(MAC.fullmatch(mac) and type(value) is int and (value == 0 or 576 <= value <= 9000), 'MTU o MAC inválidos')
+        actions = ('ip link set dev $n mtu %d; ' % value) if value else ''
+        if gateway:
+            actions += 'ip route replace default via %s dev $n; ' % ipaddress.IPv4Address(gateway)
+        lines.append('for d in /sys/class/net/*; do [ "$(cat $d/address)" = "%s" ] || continue; n=${d##*/}; %sdone'
+                     % (mac, actions))
+    for mac in unaddressed:
+        require(MAC.fullmatch(mac), 'MAC inválida')
+        lines.append('for d in /sys/class/net/*; do [ "$(cat $d/address)" = "%s" ] && ip -4 addr flush dev ${d##*/}; done'
+                     % mac)
+    return ['sh', '-c', '\n'.join(lines)]
+
+
 MAC = re.compile(r'[0-9a-f]{2}(?::[0-9a-f]{2}){5}')
 
 
@@ -143,10 +185,20 @@ for d in glob.glob('/sys/class/net/*'):
 '''
 
 
-def cloud_config(guest, hostname, mtu=None, unaddressed=(), ovs_bridge=False, internet=False):
+def cloud_config(guest, hostname, mtu=None, unaddressed=(), ovs_bridge=False, internet=False, alpine=False):
     """`#cloud-config` para OpenStack (la red la configura cloud-init desde el config drive de Nova).
 
-    `mtu`: (MAC, MTU) de la NIC de salida a Internet, si la VM la tiene; `unaddressed`: MACs que quedan sin IPv4."""
+    `mtu`: (MAC, MTU) de la NIC de salida a Internet, si la VM la tiene; `unaddressed`: MACs que quedan sin IPv4.
+    `alpine`: imagen Alpine (sin netplan ni sudo); el puente OVS se arma a mano (Ex2 paso 15.b)."""
+    if alpine:
+        data = {'hostname': hostname, 'manage_etc_hosts': True, 'users': [alpine_user(guest)],
+                'write_files': alpine_files(guest['username']),
+                'ssh_pwauth': not guest['ssh_authorized_keys'], 'disable_root': True, 'chpasswd': {'expire': False},
+                'package_update': False, 'package_upgrade': False}
+        if mtu or unaddressed:
+            command = alpine_network(mtu, unaddressed)
+            data['bootcmd'], data['runcmd'] = [command], [command]
+        return '#cloud-config\n' + json.dumps(data, indent=2) + '\n'
     user = {'name': guest['username'], 'shell': '/bin/bash', 'groups': ['sudo'], 'sudo': 'ALL=(ALL) NOPASSWD:ALL',
             'lock_passwd': False, 'passwd': guest['password_hash'],
             'ssh_authorized_keys': guest['ssh_authorized_keys']}
@@ -170,8 +222,8 @@ def cloud_config(guest, hostname, mtu=None, unaddressed=(), ovs_bridge=False, in
     return '#cloud-config\n' + json.dumps(data, indent=2) + '\n'
 
 
-def user_data(guest, hostname, mtu=None, unaddressed=(), ovs_bridge=False, internet=False):
-    text = cloud_config(guest, hostname, mtu, unaddressed, ovs_bridge, internet)
+def user_data(guest, hostname, mtu=None, unaddressed=(), ovs_bridge=False, internet=False, alpine=False):
+    text = cloud_config(guest, hostname, mtu, unaddressed, ovs_bridge, internet, alpine)
     if len(text.encode()) > 48 * 1024:
         raise Fault('user_data demasiado grande para Nova')
     return base64.b64encode(text.encode()).decode()

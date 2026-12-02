@@ -36,6 +36,8 @@ DEFAULT_SIZES = [
     # Linux (~6 GB libres menos margen e imagen base). En OpenStack no hay flavor de 2,5 GB (Nova usa GB enteros).
     {"id": "ubuntu-2.5", "label": "Ubuntu 20.04 · 1 vCPU · 1 GB · 2,5 GB (Linux)", "vcpus": 1, "memory_mb": 1024,
      "disk_gb": 2.5},
+    # Alpine cloud (cloud-init, ~160 MB; disco virtual 361 MB), alternativa liviana sugerida por el profesor.
+    {"id": "alpine", "label": "Alpine · 1 vCPU · 512 MB · 1 GB", "vcpus": 1, "memory_mb": 512, "disk_gb": 1},
 ]
 DEFAULT_IMAGES = ["cirros"]
 

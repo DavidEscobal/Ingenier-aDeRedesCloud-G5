@@ -163,7 +163,7 @@ class AdapterTests(unittest.TestCase):
         validate_spec(out, self.cfg)
 
     def test_rejects_unknown_images_and_no_workers(self):
-        with self.assertRaisesRegex(Fault, 'CirrOS o Ubuntu'):
+        with self.assertRaisesRegex(Fault, 'CirrOS, Ubuntu o Alpine'):
             adapt(neutral(image='debian-12'), ['server1'], self.resolve)
         with self.assertRaisesRegex(Fault, 'workers'):
             adapt(neutral(), [], self.resolve)
