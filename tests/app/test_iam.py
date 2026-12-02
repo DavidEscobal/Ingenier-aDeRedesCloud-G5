@@ -173,6 +173,12 @@ class IAMTests(unittest.TestCase):
         result = self.client.post("/v1/auth/login", json={"username": "missing", "password": "wrong"})
         self.assertEqual(result.status_code, 429)
         self.assertEqual(result.headers["Retry-After"], "60")
+        # Observabilidad: los intentos quedan como contadores para la regla de fuerza bruta de Prometheus
+        metrics = self.client.get("/metrics").text
+        self.assertIn('g5_iam_audit_events_total{action="login",outcome="denied"} 5', metrics)
+        self.assertIn('g5_iam_audit_events_total{action="login",outcome="rate_limited"} 1', metrics)
+        self.assertIn("# TYPE g5_iam_audit_events_total counter", metrics)
+        self.assertNotIn("wrong", metrics)                                # nunca datos del intento
         response = self.call("POST", "/v1/iam/users", {"username": "baduser", "display_name": "Bad",
                               "password": "short-secret", "role": "student"})
         self.assertEqual(response.status_code, 422)

@@ -18,6 +18,9 @@ import httpx
 from fastapi import HTTPException
 
 LEDGER_TTL_S = 90
+# Decisiones del VM Placement por (proveedor, estado) desde que arrancó el proceso: contador para Prometheus
+# (PLAN_FOUND, HEURISTIC_NO_PLAN = rechazo por recursos, PLANNING_TIMEOUT, ...).
+DECISIONS = {}
 DISK_MARGIN_MB = 2048   # el mismo margen (`disk_margin_gb`) que exige el agente Linux antes de crear VMs
 PROVIDERS = ("linux", "openstack")   # orden fijo: candados y desempate del modo automático
 
@@ -149,6 +152,7 @@ class Planner:
         if r.status_code != 200:
             raise HTTPException(503, "placement_unavailable")
         result = r.json()
+        DECISIONS[(provider, result["status"])] = DECISIONS.get((provider, result["status"]), 0) + 1
         summary = {"status": result["status"], "algorithm": result["algorithm"], "plan": result["plan"],
                    "hosts_opened": result["hosts_opened"], "reason": result["reason"], "zone": zone,
                    "discarded_hosts": result["discarded_hosts"], "elapsed_ms": result["elapsed_ms"]}

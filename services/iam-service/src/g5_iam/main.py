@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .models import (AuthorizationRequest, CourseCreate, Decision, Login, Membership,
@@ -101,6 +101,24 @@ def admin(ctx=Depends(context, scope="function")):
 @app.get("/healthz")
 def health():
     return {"service": "iam", "status": "ok"}
+
+
+@app.get("/metrics", response_class=PlainTextResponse,
+         description="Totales de la auditoría en formato Prometheus (solo red interna; el gateway no lo expone).")
+def metrics(request: Request):
+    """Contadores monótonos por acción y resultado: inicios de sesión permitidos, denegados o bloqueados por
+    exceso de intentos, y accesos denegados. Prometheus calcula los aumentos por ventana (fuerza bruta)."""
+    with request.app.state.store.transaction() as db:
+        rows = db.execute("SELECT action, outcome, COUNT(*) FROM audit GROUP BY action, outcome").fetchall()
+        users = db.execute("SELECT COUNT(*) FROM users WHERE active=1").fetchone()[0]
+    def esc(v):
+        return str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+    lines = ["# HELP g5_iam_audit_events_total Eventos de auditoría del IAM por acción y resultado",
+             "# TYPE g5_iam_audit_events_total counter"]
+    lines += ['g5_iam_audit_events_total{action="%s",outcome="%s"} %d' % (esc(a), esc(o), n) for a, o, n in rows]
+    lines += ["# HELP g5_iam_active_users Usuarios activos", "# TYPE g5_iam_active_users gauge",
+              "g5_iam_active_users %d" % users]
+    return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 
 @app.get("/readyz")

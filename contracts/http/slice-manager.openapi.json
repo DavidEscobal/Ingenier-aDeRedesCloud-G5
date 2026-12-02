@@ -6,6 +6,28 @@
     "version": "0.3.0"
   },
   "paths": {
+    "/metrics": {
+      "get": {
+        "tags": [
+          "observabilidad"
+        ],
+        "summary": "Metrics",
+        "description": "Decisiones del VM Placement en formato Prometheus (solo red interna).",
+        "operationId": "metrics_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [

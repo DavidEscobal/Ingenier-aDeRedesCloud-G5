@@ -2,6 +2,7 @@
 import logging
 import math
 import os
+import time
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -10,7 +11,7 @@ import httpx
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from .auth import router, platform_access, iam_call, token
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -290,6 +291,54 @@ async def no_cache(request, call_next):
     return response
 
 
+# --- Observabilidad: método RED (Rate, Errors, Duration) por ruta para Prometheus. La ruta es la plantilla
+# (/v1/slices/{slice_id}), nunca la URL concreta, para no disparar la cardinalidad ni filtrar identificadores.
+LATENCY_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
+REQUESTS = {}     # (method, route, status) -> n
+LATENCY = {}      # (method, route) -> [buckets..., +Inf, sum]
+
+
+@app.middleware("http")
+async def red_metrics(request, call_next):
+    start = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        route = getattr(request.scope.get("route"), "path", None) or "otra"
+        if route != "/metrics":
+            elapsed = time.perf_counter() - start
+            key = (request.method, route, str(status))
+            REQUESTS[key] = REQUESTS.get(key, 0) + 1
+            h = LATENCY.setdefault((request.method, route), [0] * (len(LATENCY_BUCKETS) + 1) + [0.0])
+            for i, b in enumerate(LATENCY_BUCKETS):
+                if elapsed <= b:
+                    h[i] += 1
+            h[len(LATENCY_BUCKETS)] += 1
+            h[-1] += elapsed
+
+
+@app.get("/metrics", response_class=PlainTextResponse, tags=["observabilidad"],
+         summary="Métricas Prometheus del gateway (solo red interna; nginx no la publica)")
+def metrics():
+    lines = ["# HELP g5_http_requests_total Peticiones atendidas por el gateway por método, ruta y código",
+             "# TYPE g5_http_requests_total counter"]
+    lines += ['g5_http_requests_total{method="%s",route="%s",status="%s"} %d' % (m, r, c, n)
+              for (m, r, c), n in sorted(dict(REQUESTS).items())]
+    lines += ["# HELP g5_http_request_duration_seconds Latencia de las peticiones del gateway",
+              "# TYPE g5_http_request_duration_seconds histogram"]
+    for (m, r), h in sorted(dict(LATENCY).items()):
+        labels = 'method="%s",route="%s"' % (m, r)
+        for b, n in zip(LATENCY_BUCKETS, h):
+            lines.append('g5_http_request_duration_seconds_bucket{%s,le="%s"} %d' % (labels, b, n))
+        lines.append('g5_http_request_duration_seconds_bucket{%s,le="+Inf"} %d' % (labels, h[len(LATENCY_BUCKETS)]))
+        lines.append('g5_http_request_duration_seconds_sum{%s} %.6f' % (labels, h[-1]))
+        lines.append('g5_http_request_duration_seconds_count{%s} %d' % (labels, h[len(LATENCY_BUCKETS)]))
+    return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
+
+
 
 VmName = Annotated[str, PathParam(pattern=r"^[a-z][a-z0-9-]{0,31}$")]
 
@@ -377,6 +426,13 @@ async def monitoring_history(request: Request,
                              minutes: Annotated[int, Query(ge=1, le=1440)] = 60, access_token=Depends(token)):
     return await upstream_call(request.app.state.monitoring, "monitoring", "GET",
                                "/v1/monitoring/history?host=%s&minutes=%d" % (host, minutes), access_token)
+
+
+@app.get("/v1/alerts", tags=["monitoring"], responses=ERROR_RESPONSES,
+         summary="Alertas de Alertmanager (activas o historial); solo administrador")
+async def alerts(request: Request, state: Literal["active", "all"] = "active", access_token=Depends(token)):
+    return await upstream_call(request.app.state.monitoring, "monitoring", "GET", "/v1/alerts?state=" + state,
+                               access_token)
 
 
 # --- Imágenes (D-15): rutas explícitas hacia el Image Catalog. La importación se reenvía en streaming.

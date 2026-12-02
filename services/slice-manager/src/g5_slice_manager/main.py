@@ -19,12 +19,12 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .guest import GuestAccess, with_guest
-from .placement import Planner
+from .placement import DECISIONS, Planner
 
 
 class Health(BaseModel):
@@ -462,6 +462,16 @@ async def validation_error(request, exc):
     # Sin el campo "input": el cuerpo puede traer la contraseña de las VMs y no se devuelve ni se registra.
     return JSONResponse(status_code=422, content={"detail": [
         {"loc": list(e["loc"]), "type": e["type"], "msg": e["msg"]} for e in exc.errors()]})
+
+
+@app.get("/metrics", response_class=PlainTextResponse, tags=["observabilidad"],
+         description="Decisiones del VM Placement en formato Prometheus (solo red interna).")
+def metrics():
+    lines = ["# HELP g5_placement_decisions_total Decisiones del VM Placement por proveedor y resultado",
+             "# TYPE g5_placement_decisions_total counter"]
+    lines += ['g5_placement_decisions_total{provider="%s",status="%s"} %d' % (p, s, n)
+              for (p, s), n in sorted(dict(DECISIONS).items())]
+    return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 
 @app.get("/healthz", response_model=Health, tags=["health"])

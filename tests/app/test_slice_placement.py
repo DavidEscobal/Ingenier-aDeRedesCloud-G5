@@ -9,7 +9,8 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from g5_placement import main as placement_main
-from g5_slice_manager.placement import Ledger, Planner
+from g5_slice_manager import main as slice_main
+from g5_slice_manager.placement import DECISIONS, Ledger, Planner
 
 TOKEN_P, TOKEN_M = "p" * 40, "m" * 40
 SPEC = {"name": "anillo", "provider": "openstack", "networks": [{"name": "l1", "cidr": "10.0.0.0/24"}],
@@ -139,6 +140,17 @@ class SlicePlacement(unittest.TestCase):
             run(env.planner().admit(SPEC, None, submit))
         self.assertEqual(e.exception.status_code, 409)
         self.assertIn("RAM", e.exception.detail)
+
+    def test_metricas_de_decisiones_del_placement(self):
+        DECISIONS.clear()
+        self.addCleanup(DECISIONS.clear)
+        run(Env([host("worker1")]).planner().plan(SPEC))
+        with self.assertRaises(HTTPException):
+            run(Env([host("worker1", ram_used_mb=3800)]).planner().plan(SPEC))
+        text = slice_main.metrics().body.decode()
+        self.assertIn("# TYPE g5_placement_decisions_total counter", text)
+        self.assertIn('g5_placement_decisions_total{provider="openstack",status="PLAN_FOUND"} 1', text)
+        self.assertIn('g5_placement_decisions_total{provider="openstack",status="HEURISTIC_NO_PLAN"} 1', text)
 
     def test_registro_de_planes_recientes_evita_doble_asignacion(self):
         # Un host con espacio para 3 VMs pequeñas: dos slices seguidos con la misma muestra de monitoreo.

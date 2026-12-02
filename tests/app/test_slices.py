@@ -356,6 +356,19 @@ class SliceFlowTests(unittest.TestCase):
         self.assertTrue(caps["features"]["slice_lifecycle"])
         self.assertFalse(caps["features"]["placement"])
 
+    def test_gateway_expone_metricas_red_por_plantilla_de_ruta(self):
+        request(self.gw + "/v1/slices", token=self.prof)
+        request(self.gw + "/v1/slices/" + "0" * 32, token=self.prof)
+        request(self.gw + "/v1/slices", token="token-falso")
+        from urllib.request import urlopen
+        with urlopen(self.gw + "/metrics", timeout=10) as r:
+            text = r.read().decode()
+        self.assertIn('g5_http_requests_total{method="GET",route="/v1/slices",status="200"}', text)
+        self.assertIn('g5_http_requests_total{method="GET",route="/v1/slices",status="401"}', text)
+        self.assertIn('route="/v1/slices/{slice_id}"', text)            # plantilla, nunca el id concreto
+        self.assertNotIn("0" * 32, text)
+        self.assertIn('g5_http_request_duration_seconds_count{method="GET",route="/v1/slices"}', text)
+
 
 if __name__ == "__main__":
     unittest.main()
