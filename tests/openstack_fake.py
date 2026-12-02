@@ -138,7 +138,8 @@ class FakeCloud:
                                     'router:external': True, 'provider:network_type': 'flat',
                                     'provider:physical_network': 'physnet0', 'status': 'ACTIVE'}
         self.subnets['sub-ext'] = {'id': 'sub-ext', 'name': 'external_subnet', 'network_id': 'net-ext',
-                                   'project_id': 'p-cloud-admin', 'cidr': '10.60.10.0/24', 'enable_dhcp': True}
+                                   'project_id': 'p-cloud-admin', 'cidr': '10.60.10.0/24', 'enable_dhcp': True,
+                                   'gateway_ip': '10.60.10.1'}
 
     @staticmethod
     def new(prefix):

@@ -266,6 +266,9 @@ class OpenStackDriverTests(OpenStackFixture):
         lease = next(p for p in self.cloud.ports.values() if p['network_id'] == 'net-ext')
         net = self.cloud.networks[inet['network_id']]
         self.assertEqual((net['provider:physical_network'], net['provider:segmentation_id']), ('physnet1', 716))
+        # 01/12: la subred del circuito lleva el gateway de external; así toda VM (también CirrOS) recibe su ruta
+        circuit_subnet = next(x for x in self.cloud.subnets.values() if x['network_id'] == inet['network_id'])
+        self.assertEqual(circuit_subnet['gateway_ip'], '10.60.10.1')
         self.assertEqual(inet['mac_address'], lease['mac_address'])        # el DHCP del headnode reconoce la MAC
         self.assertIn(inet['id'], servers()['vm4']['ports'][:1])            # primera NIC: ruta por defecto
         self.assertIn('OS_PARALLEL', events)

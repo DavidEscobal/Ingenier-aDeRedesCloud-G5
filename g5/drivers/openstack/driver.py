@@ -717,7 +717,7 @@ class OpenStackDriver(ProviderDriver):
         external, groups = (self.external_access(ctx, plan, pid) if any(v.get('internet') for v in plan['vms'])
                             else (None, {}))
         subnets = {}
-        def network(key, cidr, vlan=None):
+        def network(key, cidr, vlan=None, gateway=None):
             name = 'g5-%s-%s' % (ctx.sid[:8], key)
             body = {'name': name, 'port_security_enabled': False}
             if vlan is not None:
@@ -733,7 +733,7 @@ class OpenStackDriver(ProviderDriver):
                                  lambda: self.find('network', '/v2.0/subnets', 'subnets', pid, name=name, network_id=n['id']),
                                  lambda: self.call('POST', 'network', '/v2.0/subnets', {'subnet': {
                                      'name': name, 'network_id': n['id'], 'ip_version': 4, 'cidr': cidr,
-                                     'gateway_ip': None, 'enable_dhcp': False}}, pid)['subnet'])
+                                     'gateway_ip': gateway, 'enable_dhcp': False}}, pid)['subnet'])
             return n['id'], subnet['id']
 
         cidrs = {n['name']: n.get('cidr') or filler[n['name']] for n in plan['networks']}
@@ -761,7 +761,7 @@ class OpenStackDriver(ProviderDriver):
                     subnets[v] = network('c%d' % v, cidrs[key], v)
                 if vm.get('internet'):
                     v = vm['external_vlan']
-                    subnets[v] = network('c%d' % v, external_subnet['cidr'], v)
+                    subnets[v] = network('c%d' % v, external_subnet['cidr'], v, external_subnet.get('gateway_ip'))
             fabric.connect(self.backend, plan)
         else:
             for key, cidr in cidrs.items():
@@ -774,7 +774,7 @@ class OpenStackDriver(ProviderDriver):
                 for vm in plan['vms']:
                     if vm.get('inet_circuit'):
                         v = vm['external_vlan']
-                        subnets[v] = network('c%d' % v, external_subnet['cidr'], v)
+                        subnets[v] = network('c%d' % v, external_subnet['cidr'], v, external_subnet.get('gateway_ip'))
                 self.connect_internet(ctx, plan)
         ctx.event('OS_NETWORKS', ', '.join(sorted(cidrs)))
         if filler:
