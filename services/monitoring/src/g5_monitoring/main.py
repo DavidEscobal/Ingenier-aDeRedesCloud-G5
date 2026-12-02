@@ -21,7 +21,10 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
+from fastapi.responses import PlainTextResponse
+
 from .normalize import hosts_from_sample
+from .prometheus import render
 
 logger = logging.getLogger("g5.monitoring")
 
@@ -77,6 +80,50 @@ class Samples:
         self.db.close()
 
 
+class Alerts:
+    """Alertas recibidas de Alertmanager (webhook), con su historial. Una fila por alerta (huella), que pasa de
+    `firing` a `resolved`; se conservan las resueltas de los últimos días."""
+
+    def __init__(self, db, lock, retention_s):
+        self.db, self.lock, self.retention_s = db, lock, retention_s
+        self.db.execute("CREATE TABLE IF NOT EXISTS alerts(fingerprint TEXT PRIMARY KEY, status TEXT NOT NULL, "
+                        "alertname TEXT, severity TEXT, category TEXT, summary TEXT, description TEXT, "
+                        "labels TEXT, starts_at TEXT, ends_at TEXT, updated REAL)")
+
+    def ingest(self, payload):
+        now, count = time.time(), 0
+        with self.lock:
+            for a in payload.get("alerts", [])[:200]:
+                labels, notes = a.get("labels") or {}, a.get("annotations") or {}
+                fingerprint = str(a.get("fingerprint") or json.dumps(labels, sort_keys=True))[:200]
+                self.db.execute("INSERT OR REPLACE INTO alerts VALUES(?,?,?,?,?,?,?,?,?,?,?)", (
+                    fingerprint, "firing" if a.get("status") == "firing" else "resolved",
+                    str(labels.get("alertname", ""))[:100], str(labels.get("severity", "info"))[:20],
+                    str(labels.get("category", "plataforma"))[:30], str(notes.get("summary", ""))[:300],
+                    str(notes.get("description", ""))[:1000], json.dumps(labels)[:2000],
+                    str(a.get("startsAt", ""))[:40], str(a.get("endsAt", ""))[:40], now))
+                count += 1
+            self.db.execute("DELETE FROM alerts WHERE status='resolved' AND updated < ?", (now - self.retention_s,))
+        return count
+
+    def list(self, active_only):
+        sql = "SELECT * FROM alerts" + (" WHERE status='firing'" if active_only else "") + \
+              " ORDER BY status='firing' DESC, updated DESC LIMIT 200"
+        with self.lock:
+            cursor = self.db.execute(sql)
+            names = [c[0] for c in cursor.description]
+            rows = [dict(zip(names, r)) for r in cursor.fetchall()]
+        for r in rows:
+            r["labels"] = json.loads(r["labels"] or "{}")
+        return rows
+
+    def firing_counts(self):
+        with self.lock:
+            rows = self.db.execute("SELECT severity, category, COUNT(*) FROM alerts WHERE status='firing' "
+                                   "GROUP BY severity, category").fetchall()
+        return {(s, c): n for s, c, n in rows}
+
+
 async def collect_once(app):
     """Pide una muestra al platform-manager y la guarda. Devuelve True si se guardó."""
     try:
@@ -112,6 +159,10 @@ async def collector(app, interval):
 async def lifespan(app):
     app.state.samples = Samples(os.getenv("MONITORING_DB_PATH", "state/monitoring/samples.db"),
                                 float(os.getenv("MONITORING_RETENTION_H", "24")) * 3600)
+    app.state.alerts = Alerts(app.state.samples.db, app.state.samples.lock,
+                              float(os.getenv("ALERTS_RETENTION_H", "168")) * 3600)
+    webhook = os.getenv("ALERT_WEBHOOK_TOKEN_FILE")       # Alertmanager -> /v1/alerts/webhook (sin él, desactivado)
+    app.state.webhook_tokens = read_tokens(webhook) if webhook else []
     app.state.service_tokens = read_tokens(os.environ["MONITORING_TOKEN_FILE"])
     app.state.platform_token = read_tokens(os.environ["PLATFORM_TOKEN_FILE"], 16)[0]
     app.state.last_error = "sin muestras todavía"
@@ -198,3 +249,34 @@ def history(request: Request, host: str = Query(pattern=r"^[A-Za-z0-9][A-Za-z0-9
     if not points:
         raise HTTPException(404, "Sin datos para " + host)
     return {"host": host, "minutes": minutes, "points": points}
+
+
+# --- Observabilidad: métricas para Prometheus y alertas de Alertmanager ------------------------------------------
+@app.get("/metrics", tags=["observabilidad"], response_class=PlainTextResponse,
+         description="Métricas en formato Prometheus. Solo en la red interna (no la expone el gateway).")
+def metrics(request: Request):
+    return PlainTextResponse(render(request.app.state.samples.latest(), time.time(), request.app.state.last_error,
+                                    request.app.state.alerts.firing_counts()),
+                             media_type="text/plain; version=0.0.4")
+
+
+@app.post("/v1/alerts/webhook", tags=["observabilidad"],
+          description="Receptor del webhook de Alertmanager (token propio en ALERT_WEBHOOK_TOKEN_FILE).")
+async def alerts_webhook(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    tokens = request.app.state.webhook_tokens
+    if not tokens or not credentials or not any(hmac.compare_digest(credentials.credentials, t) for t in tokens):
+        raise HTTPException(401, "invalid_credentials", headers={"WWW-Authenticate": "Bearer"})
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(422, "invalid_payload") from None
+    if not isinstance(payload, dict) or not isinstance(payload.get("alerts"), list):
+        raise HTTPException(422, "invalid_payload")
+    return {"received": request.app.state.alerts.ingest(payload)}
+
+
+@app.get("/v1/alerts", tags=["observabilidad"], description="Alertas activas (o todas, con historial). Solo admin.")
+def alerts(request: Request, state: Literal["active", "all"] = "active", who=Depends(reader)):
+    if who not in ("service", "admin"):
+        raise HTTPException(403, "not_authorized")
+    return {"alerts": request.app.state.alerts.list(state == "active")}

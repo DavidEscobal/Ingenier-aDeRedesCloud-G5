@@ -308,6 +308,12 @@ class SecurityAndHTTPTests(Fixture):
         self.backend.failures[('server1', 'metrics')] = 1
         data = self.app.route('GET', '/v1/metrics', {}, 'svc', True, '')[1]
         self.assertIn('Fallo inyectado', data['linux'][0]['error'])
+        # Observabilidad: slices por estado, trabajos activos y totales de eventos (contadores para Prometheus)
+        platform = data['platform']
+        self.assertIn({'provider': 'linux', 'status': 'READY', 'n': 1}, platform['slices'])
+        self.assertEqual((platform['jobs_active'], platform['oldest_active_job_s']), (0, 0))
+        self.assertEqual(platform['events']['READY'], 1)
+        self.assertEqual(platform['events']['FAILED'], 0)
 
     def test_user_cannot_administer_nodes(self):
         with self.assertRaises(Fault) as error:

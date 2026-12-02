@@ -15,6 +15,7 @@ from g5_monitoring import main
 from g5_monitoring.normalize import hosts_from_sample
 
 SERVICE = secrets.token_urlsafe(32)
+HOOK = secrets.token_urlsafe(32)
 USERS = {"tok-admin": {"active": True, "role": "admin"}, "tok-alumno": {"active": True, "role": "student"}}
 
 
@@ -70,7 +71,9 @@ class Api(unittest.TestCase):
         d = Path(cls.tmp.name)
         (d / "svc").write_text(SERVICE + "\n", encoding="utf-8")
         (d / "plat").write_text(secrets.token_urlsafe(24), encoding="utf-8")
+        (d / "hook").write_text(HOOK + "\n", encoding="utf-8")
         cls.env = {"MONITORING_TOKEN_FILE": str(d / "svc"), "PLATFORM_TOKEN_FILE": str(d / "plat"),
+                   "ALERT_WEBHOOK_TOKEN_FILE": str(d / "hook"),
                    "MONITORING_DB_PATH": str(d / "m.db"), "MONITORING_INTERVAL_S": "0"}
         os.environ.update(cls.env)
         cls.ctx = TestClient(main.app)
@@ -110,6 +113,39 @@ class Api(unittest.TestCase):
         h = self.get("/v1/monitoring/history?host=server1&minutes=5", "tok-alumno").json()
         self.assertEqual([p["cpu_real_cent"] for p in h["points"]], [100, 150, 200])
         self.assertEqual(self.get("/v1/monitoring/history?host=serverX", SERVICE).status_code, 404)
+
+    def test_metricas_prometheus_y_alertas_de_alertmanager(self):
+        now = time.time()
+        s = sample(now - 5, 200)
+        s["platform"] = {"slices": [{"provider": "linux", "status": "READY", "n": 2},
+                                    {"provider": "openstack", "status": "FAILED_CLEANED", "n": 1}],
+                         "jobs_active": 1, "oldest_active_job_s": 42.0,
+                         "events": {"FAILED": 3, "RETRY": 7, "READY": 9}}
+        main.app.state.samples.add(s)
+        text = self.client.get("/metrics").text                    # sin token: solo red interna
+        self.assertIn('g5_host_up{host="server1",provider="linux",zone="linux"} 1.0', text)
+        self.assertIn('g5_host_up{host="server2",provider="linux",zone="linux"} 0.0', text)
+        self.assertIn('g5_host_cpu_real_ratio{host="server1",provider="linux",zone="linux"} 0.5', text)
+        self.assertIn('g5_slices{provider="openstack",status="FAILED_CLEANED"} 1.0', text)
+        self.assertIn('g5_platform_events_total{event="FAILED"} 3.0', text)
+        self.assertIn("# TYPE g5_platform_events_total counter", text)
+        self.assertIn("g5_job_oldest_active_seconds 42.0", text)
+        alert = {"status": "firing", "fingerprint": "abc", "startsAt": "2026-12-02T10:00:00Z",
+                 "labels": {"alertname": "LoginFuerzaBruta", "severity": "critical", "category": "seguridad"},
+                 "annotations": {"summary": "6 inicios de sesión fallidos en 5 min"}}
+        hook = lambda token, body: self.client.post("/v1/alerts/webhook", json=body,
+                                                    headers={"Authorization": "Bearer " + token})
+        self.assertEqual(hook("otro", {"alerts": [alert]}).status_code, 401)
+        self.assertEqual(hook(HOOK, {"x": 1}).status_code, 422)
+        self.assertEqual(hook(HOOK, {"alerts": [alert]}).json(), {"received": 1})
+        self.assertEqual(self.get("/v1/alerts", "tok-alumno").status_code, 403)   # solo el administrador
+        active = self.get("/v1/alerts", "tok-admin").json()["alerts"]
+        self.assertEqual([(a["alertname"], a["severity"], a["status"]) for a in active],
+                         [("LoginFuerzaBruta", "critical", "firing")])
+        self.assertIn('g5_alerts_firing{category="seguridad",severity="critical"} 1.0', self.client.get("/metrics").text)
+        hook(HOOK, {"alerts": [dict(alert, status="resolved")]})
+        self.assertEqual(self.get("/v1/alerts", "tok-admin").json()["alerts"], [])
+        self.assertEqual(self.get("/v1/alerts?state=all", "tok-admin").json()["alerts"][0]["status"], "resolved")
 
 
 class Collector(unittest.TestCase):

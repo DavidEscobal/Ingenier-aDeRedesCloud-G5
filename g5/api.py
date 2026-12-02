@@ -62,6 +62,23 @@ class Application:
             result.append(report)
         return result
 
+    # Eventos del historial que se cuentan para el monitoreo (contadores monótonos para Prometheus).
+    OBSERVED_EVENTS = ('ACCEPTED', 'READY', 'DELETED', 'FAILED', 'FAILED_CLEANED', 'RETRY', 'ERROR')
+
+    def platform_summary(self):
+        """Estado de la plataforma para la observabilidad: slices por proveedor y estado, trabajos activos (y el
+        más antiguo, para detectar despliegues atascados) y totales de eventos del historial."""
+        s, now = self.store, time.time()
+        slices = s.rows('SELECT provider, status, COUNT(*) AS n FROM slices GROUP BY provider, status')
+        active = s.rows("SELECT COUNT(*) AS n, MIN(created) AS oldest FROM jobs "
+                        "WHERE status NOT IN ('SUCCEEDED','FAILED')")[0]
+        marks = ','.join('?' * len(self.OBSERVED_EVENTS))
+        events = s.rows('SELECT event, COUNT(*) AS n FROM events WHERE event IN (%s) GROUP BY event' % marks,
+                        self.OBSERVED_EVENTS)
+        return {'slices': slices, 'jobs_active': active['n'],
+                'oldest_active_job_s': round(now - active['oldest'], 1) if active['oldest'] else 0,
+                'events': {e: 0 for e in self.OBSERVED_EVENTS} | {r['event']: r['n'] for r in events}}
+
     def metrics(self):
         """Una muestra de telemetría para el servicio de monitoreo: workers Linux (agente, en paralelo) con su
         capacidad y lo reservado por G5, y los hipervisores de OpenStack según Nova. Un fallo por nodo no
@@ -83,7 +100,7 @@ class Application:
         threads = [threading.Thread(target=lambda i=i, n=n: results.__setitem__(i, linux(n))) for i, n in enumerate(workers)]
         for t in threads: t.start()
         for t in threads: t.join()
-        out = {'timestamp': time.time(), 'linux': results, 'openstack': None}
+        out = {'timestamp': time.time(), 'linux': results, 'openstack': None, 'platform': self.platform_summary()}
         if 'openstack' in self.store.drivers and 'openstack' in self.config:
             try:
                 out['openstack'] = {'hosts': self.store.drivers['openstack'].hypervisors()}
