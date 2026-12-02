@@ -1,0 +1,341 @@
+{
+ "uid": "g5-seguridad",
+ "title": "G5 Seguridad",
+ "description": "Auditoría del IAM (tipo CloudTrail) y alertas de seguridad.",
+ "tags": [
+  "g5"
+ ],
+ "schemaVersion": 39,
+ "editable": false,
+ "refresh": "30s",
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "timezone": "browser",
+ "panels": [
+  {
+   "id": 1,
+   "type": "row",
+   "title": "Autenticación",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "id": 2,
+   "type": "stat",
+   "title": "Logins fallidos (1 h)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "g5-prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 1,
+    "w": 6,
+    "h": 5
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "g5-prometheus"
+     },
+     "refId": "A",
+     "expr": "sum(increase(g5_iam_audit_events_total{action=\"login\",outcome=\"denied\"}[1h])) or vector(0)",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 3
+       },
+       {
+        "color": "red",
+        "value": 5
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {}
+  },
+  {
+   "id": 3,
+   "type": "stat",
+   "title": "Bloqueos por rate limit (1 h)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "g5-prometheus"
+   },
+   "gridPos": {
+    "x": 6,
+    "y": 1,
+    "w": 6,
+    "h": 5
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "g5-prometheus"
+     },
+     "refId": "A",
+     "expr": "sum(increase(g5_iam_audit_events_total{action=\"login\",outcome=\"rate_limited\"}[1h])) or vector(0)",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 1
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {}
+  },
+  {
+   "id": 4,
+   "type": "stat",
+   "title": "Operaciones denegadas (1 h)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "g5-prometheus"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 1,
+    "w": 6,
+    "h": 5
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "g5-prometheus"
+     },
+     "refId": "A",
+     "expr": "sum(increase(g5_iam_audit_events_total{action!=\"login\",outcome=\"denied\"}[1h])) or vector(0)",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {}
+  },
+  {
+   "id": 5,
+   "type": "stat",
+   "title": "Usuarios activos",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "g5-prometheus"
+   },
+   "gridPos": {
+    "x": 18,
+    "y": 1,
+    "w": 6,
+    "h": 5
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "g5-prometheus"
+     },
+     "refId": "A",
+     "expr": "g5_iam_active_users",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "options": {}
+  },
+  {
+   "id": 6,
+   "type": "timeseries",
+   "title": "Logins por resultado (por 5 min)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "g5-prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 6,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "g5-prometheus"
+     },
+     "refId": "A",
+     "expr": "sum by (outcome) (increase(g5_iam_audit_events_total{action=\"login\"}[5m]))",
+     "legendFormat": "{{outcome}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "options": {}
+  },
+  {
+   "id": 7,
+   "type": "timeseries",
+   "title": "Denegaciones por acción (por 10 min)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "g5-prometheus"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 6,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "g5-prometheus"
+     },
+     "refId": "A",
+     "expr": "sum by (action) (increase(g5_iam_audit_events_total{outcome=\"denied\",action!=\"login\"}[10m]))",
+     "legendFormat": "{{action}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "options": {}
+  },
+  {
+   "id": 8,
+   "type": "row",
+   "title": "API y alertas",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 14,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "id": 9,
+   "type": "timeseries",
+   "title": "Tokens inválidos en el gateway (401 por 5 min)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "g5-prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 15,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "g5-prometheus"
+     },
+     "refId": "A",
+     "expr": "sum(increase(g5_http_requests_total{status=\"401\"}[5m]))",
+     "legendFormat": "401"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "options": {}
+  },
+  {
+   "id": 10,
+   "type": "timeseries",
+   "title": "Alertas activas por categoría",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "g5-prometheus"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 15,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "g5-prometheus"
+     },
+     "refId": "A",
+     "expr": "sum by (category, severity) (g5_alerts_firing)",
+     "legendFormat": "{{category}} {{severity}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {}
+  }
+ ],
+ "templating": {
+  "list": []
+ },
+ "annotations": {
+  "list": []
+ }
+}

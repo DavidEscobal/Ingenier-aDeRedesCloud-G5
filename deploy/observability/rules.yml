@@ -1,0 +1,108 @@
+# Reglas de alerta G5. Etiquetas: severity (critical|warning) y category (seguridad|plataforma|capacidad).
+groups:
+  - name: seguridad
+    rules:
+      - alert: LoginFuerzaBruta
+        expr: sum(increase(g5_iam_audit_events_total{action="login",outcome=~"denied|rate_limited"}[5m])) >= 5
+        labels: {severity: critical, category: seguridad}
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} inicios de sesión fallidos o limitados en 5 min'
+          description: "Posible fuerza bruta contra el IAM. Revisar la página Auditoría (usuario y hora)."
+      - alert: AccesosDenegadosRepetidos
+        expr: sum(increase(g5_iam_audit_events_total{action!="login",outcome="denied"}[10m])) >= 10
+        labels: {severity: warning, category: seguridad}
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} operaciones denegadas por política en 10 min'
+          description: "Un usuario intenta operar recursos ajenos o sin permiso."
+      - alert: TokensInvalidosEnGateway
+        expr: sum(increase(g5_http_requests_total{status="401"}[5m])) >= 20
+        labels: {severity: warning, category: seguridad}
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} peticiones con token inválido en 5 min'
+          description: "Tokens vencidos o intentos con tokens falsos contra la API."
+
+  - name: plataforma
+    rules:
+      - alert: SliceFallido
+        expr: sum(increase(g5_platform_events_total{event=~"FAILED|FAILED_CLEANED"}[10m])) > 0
+        labels: {severity: warning, category: plataforma}
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} slice(s) fallaron en los últimos 10 min'
+          description: "Ver los eventos del slice en la web."
+      - alert: JobAtascado
+        expr: g5_job_oldest_active_seconds > 600
+        labels: {severity: warning, category: plataforma}
+        annotations:
+          summary: 'Hay un job de despliegue activo hace {{ $value | humanizeDuration }}'
+          description: "Un despliegue o borrado no termina; revisar el platform-manager."
+      - alert: ErroresDelServidorEnGateway
+        expr: sum(increase(g5_http_requests_total{status=~"5.."}[5m])) >= 5
+        labels: {severity: warning, category: plataforma}
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} respuestas 5xx del gateway en 5 min'
+          description: "Algún microservicio no responde (Grafana > G5 Plataforma)."
+      - alert: ServicioCaido
+        expr: up == 0
+        for: 2m
+        labels: {severity: critical, category: plataforma}
+        annotations:
+          summary: '{{ $labels.job }} no responde a Prometheus'
+          description: "El contenedor está caído o su /metrics falla."
+      - alert: OpenStackApiCaida
+        expr: g5_openstack_api_ok == 0
+        for: 2m
+        labels: {severity: critical, category: plataforma}
+        annotations:
+          summary: "La API de OpenStack no responde al platform-manager"
+          description: "Revisar el os-tunnel y el controller."
+
+  - name: capacidad
+    rules:
+      - alert: PlacementRechaza
+        expr: sum by (provider) (increase(g5_placement_decisions_total{status!="PLAN_FOUND"}[15m])) >= 3
+        labels: {severity: warning, category: capacidad}
+        annotations:
+          summary: '{{ $labels.provider }}: {{ $value | printf "%.0f" }} slices rechazados por recursos en 15 min'
+          description: "El VM Placement no encuentra sitio; liberar slices o ampliar capacidad."
+      - alert: ServidorCaido
+        expr: g5_host_up == 0
+        for: 2m
+        labels: {severity: critical, category: capacidad}
+        annotations:
+          summary: '{{ $labels.host }} ({{ $labels.provider }}) no está disponible'
+          description: "El agente o Nova no lo reportan sano; el placement lo descarta."
+      - alert: TelemetriaVieja
+        expr: g5_monitoring_sample_age_seconds > 60 or g5_monitoring_collector_ok == 0
+        for: 1m
+        labels: {severity: warning, category: capacidad}
+        annotations:
+          summary: "La muestra de monitoreo no se actualiza"
+          description: "El placement decide con datos viejos; revisar monitoring y platform-manager."
+      - alert: CpuAlta
+        expr: g5_host_cpu_real_ratio > 0.85
+        for: 5m
+        labels: {severity: warning, category: capacidad}
+        annotations:
+          summary: '{{ $labels.host }}: CPU real {{ $value | humanizePercentage }}'
+          description: "Saturación sostenida (método USE)."
+      - alert: RamComprometidaAlta
+        expr: g5_host_ram_committed_ratio > 0.85
+        for: 5m
+        labels: {severity: warning, category: capacidad}
+        annotations:
+          summary: '{{ $labels.host }}: RAM comprometida {{ $value | humanizePercentage }}'
+          description: "Queda poca RAM para nuevas VMs."
+      - alert: DiscoComprometidoAlto
+        expr: g5_host_disk_committed_ratio > 0.85
+        for: 5m
+        labels: {severity: warning, category: capacidad}
+        annotations:
+          summary: '{{ $labels.host }}: disco comprometido {{ $value | humanizePercentage }}'
+          description: "Queda poco disco para nuevas VMs."
+      - alert: DiscoAppServerAlto
+        expr: 1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} > 0.85
+        for: 5m
+        labels: {severity: warning, category: capacidad}
+        annotations:
+          summary: 'Disco del app server al {{ $value | humanizePercentage }}'
+          description: "Limpiar imágenes Docker sin uso o ampliar el disco."

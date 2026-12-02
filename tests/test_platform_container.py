@@ -94,12 +94,17 @@ class ContainerArtifactTests(unittest.TestCase):
     def test_web_talks_only_to_gateway_and_novnc_and_runs_unprivileged(self):
         folder = ROOT / 'services' / 'web'
         nginx = (folder / 'nginx.conf').read_text(encoding='utf-8')
-        # Solo tres destinos: la API (gateway), la consola Linux (websockify del platform-manager) y la consola
-        # noVNC de Nova a través de os-tunnel. La API del platform-manager (:8000) nunca se expone.
+        # Solo estos destinos: la API (gateway), Grafana (con su login), la consola Linux (websockify del
+        # platform-manager) y la consola noVNC de Nova a través de os-tunnel. La API del platform-manager (:8000),
+        # Prometheus y Alertmanager nunca se exponen; tampoco los /metrics internos.
         self.assertEqual(re.findall(r'proxy_pass\s+(\S+);', nginx),
-                         ['http://gateway:8000/v1/images', 'http://gateway:8000/', 'http://platform-manager:6080/',
-                          'http://os-tunnel:6080/'])
+                         ['http://gateway:8000/v1/images', '$grafana', 'http://gateway:8000/',
+                          'http://platform-manager:6080/', 'http://os-tunnel:6080/'])
+        self.assertIn('set $grafana http://grafana:3000;', nginx)
         self.assertNotIn('platform-manager:8000', nginx)
+        self.assertNotIn('prometheus', nginx)
+        self.assertNotIn('alertmanager', nginx)
+        self.assertRegex(nginx, r'location = /api/metrics \{\s+return 404;')
         lconsole = nginx.split('location /lconsole/')[1].split('location ')[0]
         self.assertIn('Upgrade $http_upgrade', lconsole, 'la consola Linux necesita WebSocket')
         console = nginx.split('location /console/')[1].split('location ')[0]

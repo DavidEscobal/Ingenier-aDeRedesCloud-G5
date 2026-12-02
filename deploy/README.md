@@ -157,6 +157,34 @@ El hash se agrega a `keys.json` como `{"subject": "monitoring", "role": "service
 reinicia el platform-manager. Los agentes Linux deben tener la acción `metrics` (reinstalar el agente).
 Sin `PLACEMENT_URL`/`MONITORING_URL` el slice-manager mantiene el comportamiento anterior.
 
+## Observabilidad: Prometheus, Alertmanager y Grafana (perfil `observability`)
+
+Detecta eventos de riesgo a partir de las métricas y del registro de auditoría:
+
+| Capa | Fuente | Ejemplos |
+|---|---|---|
+| Capacidad (método USE) | `monitoring:/metrics` y `node-exporter` | servidor caído, CPU/RAM/disco > 85 %, disco del app server |
+| Plataforma | `monitoring:/metrics`, `slice-manager:/metrics`, `gateway:/metrics` (RED) | slice fallido, job atascado, rechazos del placement, 5xx, servicio caído |
+| Seguridad (tipo CloudTrail) | `iam:/metrics` (tabla `audit`) | fuerza bruta en el login, accesos denegados repetidos, tokens inválidos |
+
+Flujo: Prometheus raspa cada 15 s → evalúa `observability/rules.yml` → Alertmanager agrupa y llama al webhook de
+`monitoring` → la web muestra **Alertas** y **Auditoría** (solo administrador) y Grafana las gráficas en `/grafana/`.
+Ningún contenedor nuevo publica puertos; `/api/metrics` no se expone por la web.
+
+Archivos nuevos en `platform-config/` (nunca en Git):
+
+```sh
+cd ~/g5-app/deploy/platform-config
+[ -e alert-webhook.token ] || (umask 022; python3 -c "import secrets; print(secrets.token_urlsafe(32))" > alert-webhook.token)
+[ -e grafana-admin.password ] || (umask 022; python3 -c "import secrets; print(secrets.token_urlsafe(18))" > grafana-admin.password)
+cd .. && docker compose --profile platform --profile observability up -d
+```
+
+Grafana: usuario `admin` y la contraseña de `grafana-admin.password` (solo se aplica al crear el volumen
+`grafana-data`). Dashboards en la carpeta G5: Capacidad, Plataforma y Seguridad; se regeneran con
+`python deploy/observability/grafana/generar_dashboards.py deploy/observability/grafana/dashboards`.
+Retención de Prometheus: 7 días o 1 GB.
+
 ## Pruebas y contratos
 
 ```powershell

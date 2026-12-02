@@ -193,8 +193,11 @@ services:
       MONITORING_DB_PATH: /app/state/monitoring/samples.db
       MONITORING_INTERVAL_S: "10"
       MONITORING_RETENTION_H: "24"
+      # Observabilidad: Alertmanager entrega las alertas a /v1/alerts/webhook con este token (platform-config).
+      ALERT_WEBHOOK_TOKEN_FILE: /run/g5/alert-webhook.token
     volumes:
       - monitoring-data:/app/state/monitoring
+      - ${G5_PLATFORM_CONFIG:-./platform-config}/alert-webhook.token:/run/g5/alert-webhook.token:ro
       - ${G5_PLATFORM_CONFIG:-./platform-config}/monitoring.token:/run/g5/platform.token:ro
       - ${G5_PLATFORM_CONFIG:-./platform-config}/monitoring-read.token:/run/g5/monitoring-read.token:ro
     depends_on:
@@ -261,6 +264,91 @@ services:
       retries: 3
       start_period: 5s
 
+  # --- Observabilidad (perfil `observability`): Prometheus + Alertmanager + Grafana + node-exporter.
+  # Ningún puerto publicado; Grafana se ve por la web en /grafana/ (con su propio login de administrador).
+  # docker compose --profile platform --profile observability up -d
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/rules.yml:/etc/prometheus/rules.yml:ro
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+    networks: [control]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+
+  alertmanager:
+    profiles: [observability]
+    image: prom/alertmanager:v0.27.0
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${G5_PLATFORM_CONFIG:-./platform-config}/alert-webhook.token:/run/g5/alert-webhook.token:ro
+      - alertmanager-data:/alertmanager
+    restart: unless-stopped
+    networks: [control]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  node-exporter:
+    # Métricas del propio app server (CPU, RAM, disco /). Solo lectura del host.
+    profiles: [observability]
+    image: prom/node-exporter:v1.8.2
+    command: ["--path.rootfs=/host"]
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    restart: unless-stopped
+    networks: [control]
+
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana-oss:11.3.0
+    environment:
+      GF_SERVER_ROOT_URL: "%(protocol)s://%(domain)s:%(http_port)s/grafana/"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/g5/grafana-admin.password
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/plataforma.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ${G5_PLATFORM_CONFIG:-./platform-config}/grafana-admin.password:/run/g5/grafana-admin.password:ro
+      - grafana-data:/var/lib/grafana
+    restart: unless-stopped
+    networks: [control]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
 networks:
   control:
     driver: bridge
@@ -272,3 +360,6 @@ volumes:
   topology-data:
   image-data:
   monitoring-data:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:

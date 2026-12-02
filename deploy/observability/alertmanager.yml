@@ -1,0 +1,23 @@
+# Alertmanager agrupa y deduplica; entrega todas las alertas al servicio monitoring, que las guarda y las muestra en
+# la web (página Alertas). El token del webhook se lee de un archivo de platform-config (nunca en Git).
+route:
+  receiver: g5-monitoring
+  group_by: [alertname, category]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: g5-monitoring
+    webhook_configs:
+      - url: http://monitoring:8000/v1/alerts/webhook
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /run/g5/alert-webhook.token
+
+inhibit_rules:
+  - source_matchers: [alertname="ServidorCaido"]
+    target_matchers: [alertname=~"CpuAlta|RamComprometidaAlta|DiscoComprometidoAlto"]
+    equal: [host]
