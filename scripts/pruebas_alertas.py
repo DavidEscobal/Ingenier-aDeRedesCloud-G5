@@ -13,8 +13,9 @@ Pruebas (una por ejecución, para no mezclar efectos):
              espera a que se ejecute stress-ng en la consola de cada VM (el script imprime los comandos), vigila las
              alertas, y cuando la CPU del servidor pasa el límite pide 3 slices pequeños fijados en ese servidor
              para que el VM Placement los rechace. Al terminar (--hold s, por defecto 1200, o Ctrl+C) borra todo.
-               linux:     1 VM Ubuntu 20.04 de 4 vCPU / 2560 MB / 2,5 GB → CpuAlta, RamRealAlta, PlacementRechaza
-                          (y DiscoRealAlto si el disco del servidor llega al 85 %).
+               linux:     1 VM Ubuntu 20.04 de 3 vCPU / 2560 MB / 2,5 GB → RamRealAlta, PlacementRechaza y CpuAlta
+                          si la carga pasa el 85 % (4 núcleos; el placement no admite una VM que pida más
+                          de 85 % × 4 = 3,4 núcleos, así que 4 vCPU no caben).
                openstack: 3 VMs Ubuntu 24.04 de 1 vCPU / 1 GB / 4 GB en un worker → RamComprometidaAlta,
                           PlacementRechaza y CpuAlta si la carga del worker pasa el 85 % (4 núcleos, 3 vCPU).
   estado     Solo muestra las alertas activas.
@@ -203,12 +204,12 @@ class Sesion:
 ESTRES = {
     'linux': {
         'spec': {'name': 'estres-linux', 'provider': 'linux', 'networks': [{'name': 'lan'}],
-                 'vms': [{'name': 'vm1', 'image': 'focal-server-cloudimg-amd64', 'vcpus': 4, 'memory_mb': 2560,
+                 'vms': [{'name': 'vm1', 'image': 'focal-server-cloudimg-amd64', 'vcpus': 3, 'memory_mb': 2560,
                           'disk_gb': 2.5, 'internet': True, 'nics': [{'network': 'lan'}]}]},
         'sonda': {'name': 'sonda-placement', 'provider': 'linux', 'networks': [{'name': 'lan'}],
                   'vms': [{'name': 'vm1', 'image': 'cirros-062', 'vcpus': 1, 'memory_mb': 512, 'disk_gb': 1,
                            'nics': [{'network': 'lan'}]}]},
-        'comando': 'stress-ng --cpu 4 --vm 1 --vm-bytes 85% --hdd 1 --hdd-bytes 512M --timeout 15m --metrics-brief',
+        'comando': 'stress-ng --cpu 3 --vm 1 --vm-bytes 85% --hdd 1 --hdd-bytes 512M --timeout 15m --metrics-brief',
         'esperadas': {'CpuAlta', 'RamRealAlta', 'PlacementRechaza'},
     },
     'openstack': {
@@ -291,7 +292,7 @@ def prueba_estres(args, ses):
                 log('   ✔ %-22s %s (a los %d s)' % (n, activas[n].get('summary'), time.time() - inicio))
             vistas |= set(activas)
             minutos = (time.time() - inicio) / 60
-            if host and not sondeado and ('CpuAlta' in vistas or (args.cluster == 'openstack' and minutos > 8)):
+            if host and not sondeado and ('CpuAlta' in vistas or minutos > 8):
                 sondear_placement(args, ses, cfg, host)
                 sondeado = True
             if cfg['esperadas'] <= vistas and sondeado:
