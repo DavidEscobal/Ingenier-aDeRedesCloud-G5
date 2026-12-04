@@ -9,28 +9,33 @@ Pruebas (una por ejecución, para no mezclar efectos):
              con 409 antes de desplegar: no se crea nada.
   fallido    SliceFallido: slice OpenStack de 1 VM CirrOS con un tamaño sin flavor (1 vCPU / 640 MB / 1 GB) y
              create_flavors desactivado: el despliegue falla y la compensación borra lo creado (FAILED_CLEANED).
-  ram        RamComprometidaAlta: slice OpenStack de 3 VMs CirrOS de 1 GB que el placement junta en un worker
-             (>85 % de su RAM). Queda READY --hold s (por defecto 480) y luego se borra.
-  cpu        CpuAlta: slice Linux de 1 VM CirrOS de 4 vCPU. Durante --hold s (por defecto 540) hay que abrir su
-             consola en la web y cargar la CPU (el script imprime el comando). Luego se borra.
+  estres     Estrés de los nodos con stress-ng (--cluster linux | openstack). Crea un slice Ubuntu con Internet,
+             espera a que se ejecute stress-ng en la consola de cada VM (el script imprime los comandos), vigila las
+             alertas, y cuando la CPU del servidor pasa el límite pide 3 slices pequeños fijados en ese servidor
+             para que el VM Placement los rechace. Al terminar (--hold s, por defecto 1200, o Ctrl+C) borra todo.
+               linux:     1 VM Ubuntu 20.04 de 4 vCPU / 2560 MB / 4 GB → CpuAlta, RamRealAlta, PlacementRechaza
+                          (y DiscoRealAlto si el disco del servidor llega al 85 %).
+               openstack: 3 VMs Ubuntu 24.04 de 1 vCPU / 1 GB / 4 GB en un worker → RamComprometidaAlta,
+                          PlacementRechaza y CpuAlta si la carga del worker pasa el 85 % (4 núcleos, 3 vCPU).
   estado     Solo muestra las alertas activas.
 
 Uso en el app server (el gateway escucha en 127.0.0.1:8000):
   python3 scripts/pruebas_alertas.py seguridad [--admin admin123] [--espera 300]
+  python3 scripts/pruebas_alertas.py estres --cluster linux [--guest-user alumno]
 """
 import argparse
+import getpass
 import secrets
 import sys
 import time
 import uuid
 
-from pruebas_comun import call, login, pedir_admin
+from pruebas_comun import call, login
 
 USUARIO_PRUEBA = 'alertas.alumno'
 FINAL = {'READY', 'FAILED', 'FAILED_CLEANED', 'DELETED', 'ERROR'}
 ESPERADAS = {'seguridad': {'LoginFuerzaBruta', 'AccesosDenegadosRepetidos', 'TokensInvalidosEnGateway'},
-             'rechazo': {'PlacementRechaza'}, 'fallido': {'SliceFallido'},
-             'ram': {'RamComprometidaAlta'}, 'cpu': {'CpuAlta'}}
+             'rechazo': {'PlacementRechaza'}, 'fallido': {'SliceFallido'}}
 
 
 def log(msg):
@@ -125,13 +130,6 @@ def spec_os(nombre, n, vcpus, ram, disco):
                     for i in range(n)]}
 
 
-def spec_linux(nombre, vcpus, ram, disco):
-    return {'name': nombre, 'provider': 'linux',
-            'networks': [{'name': 'lan', 'cidr': '192.168.72.0/27', 'cvid': 172, 'dhcp': False}],
-            'vms': [{'name': 'vm1', 'image': 'cirros', 'vcpus': vcpus, 'memory_mb': ram, 'disk_gb': disco,
-                     'nics': [{'network': 'lan', 'ip': '192.168.72.10'}]}]}
-
-
 def crear(args, admin, spec):
     st, body, _ = call(args.url, 'POST', '/v1/slices', admin, {'course_id': args.course, 'spec': spec},
                        headers={'Idempotency-Key': uuid.uuid4().hex})
@@ -161,11 +159,6 @@ def borrar(args, admin, sid):
 
 def prueba_rechazo(args, admin):
     log('PlacementRechaza: 3 slices OpenStack de 3 VMs de 8 vCPU / 8 GB (no caben en ningún worker)')
-    # Sin 7e7a026 desplegado, la serie de rechazos nace con el primero y increase() no lo ve: un rechazo previo
-    # la crea y se espera a que Prometheus la lea (raspa cada 15 s) antes de los 3 que cuentan.
-    st, _ = crear(args, admin, spec_os('alerta-rechazo-0', 3, 8, 8192, 1))
-    log('   rechazo previo (crea la serie): HTTP %s; esperando 40 s…' % st)
-    time.sleep(40)
     for i in range(3):
         st, body = crear(args, admin, spec_os('alerta-rechazo-%d' % (i + 1), 3, 8, 8192, 1))
         log('   intento %d: HTTP %s %s' % (i + 1, st, (body or {}).get('detail', '') if isinstance(body, dict) else ''))
@@ -192,63 +185,161 @@ def prueba_fallido(args, admin):
     return esperar_alertas(args.url, admin, ESPERADAS['fallido'], args.espera)
 
 
-def prueba_con_hold(args, admin, spec, esperada, aviso=None):
-    st, body = crear(args, admin, spec)
-    log('   creación: HTTP %s' % st)
+# --------------------------------------------------------------------------------------------- estrés de los nodos
+class Sesion:
+    """Token de admin que se renueva solo: el estrés dura más que la vida del token (15 min)."""
+
+    def __init__(self, url, usuario, clave):
+        self.url, self.usuario, self.clave, self.t, self.tok = url, usuario, clave, 0, None
+
+    def __call__(self):
+        if not self.tok or time.time() - self.t > 600:
+            nuevo = login(self.url, self.usuario, self.clave)
+            if nuevo:
+                self.tok, self.t = nuevo, time.time()
+        return self.tok
+
+
+ESTRES = {
+    'linux': {
+        'spec': {'name': 'estres-linux', 'provider': 'linux', 'networks': [{'name': 'lan'}],
+                 'vms': [{'name': 'vm1', 'image': 'focal-server-cloudimg-amd64', 'vcpus': 4, 'memory_mb': 2560,
+                          'disk_gb': 4, 'internet': True, 'nics': [{'network': 'lan'}]}]},
+        'sonda': {'name': 'sonda-placement', 'provider': 'linux', 'networks': [{'name': 'lan'}],
+                  'vms': [{'name': 'vm1', 'image': 'cirros-062', 'vcpus': 1, 'memory_mb': 512, 'disk_gb': 1,
+                           'nics': [{'network': 'lan'}]}]},
+        'comando': 'stress-ng --cpu 4 --vm 1 --vm-bytes 85% --hdd 1 --hdd-bytes 1G --timeout 15m --metrics-brief',
+        'esperadas': {'CpuAlta', 'RamRealAlta', 'PlacementRechaza'},
+    },
+    'openstack': {
+        'spec': {'name': 'estres-openstack', 'provider': 'openstack',
+                 'networks': [{'name': 'lan', 'cidr': '192.168.73.0/27', 'dhcp': False}],
+                 'vms': [{'name': 'vm%d' % i, 'image': 'ubuntu-24.04-minimal-cloudimg-amd64', 'vcpus': 1,
+                          'memory_mb': 1024, 'disk_gb': 4, 'internet': True,
+                          'nics': [{'network': 'lan', 'ip': '192.168.73.%d' % (9 + i)}]} for i in (1, 2, 3)]},
+        'sonda': {'name': 'sonda-placement', 'provider': 'openstack',
+                  'networks': [{'name': 'lan', 'cidr': '192.168.74.0/27', 'dhcp': False}],
+                  'vms': [{'name': 'vm1', 'image': 'cirros', 'vcpus': 1, 'memory_mb': 512, 'disk_gb': 1,
+                           'nics': [{'network': 'lan', 'ip': '192.168.74.10'}]}]},
+        'comando': 'stress-ng --cpu 1 --vm 1 --vm-bytes 70% --hdd 1 --hdd-bytes 512M --timeout 15m --metrics-brief',
+        'esperadas': {'RamComprometidaAlta', 'CpuAlta', 'PlacementRechaza'},
+    },
+}
+
+
+def sondear_placement(args, ses, cfg, host):
+    """3 slices pequeños fijados en el servidor estresado: el VM Placement debe rechazarlos (409, sin desplegar)."""
+    log('Sonda del VM Placement: 3 slices de 1 VM CirrOS fijada en %s' % host)
+    for i in range(3):
+        spec = json_copy(cfg['sonda'])
+        spec['vms'][0]['host'] = host
+        st, body = crear(args, ses(), spec)
+        motivo = body.get('detail', '') if isinstance(body, dict) else ''
+        log('   intento %d: HTTP %s %s' % (i + 1, st, str(motivo)[:150]))
+        if st == 202:   # el servidor aún tenía sitio: no dejar la sonda viva
+            log('   (el placement la aceptó: el servidor todavía tiene capacidad; se borra)')
+            estado(args, ses(), body['slice_id'])
+            borrar(args, ses(), body['slice_id'])
+        time.sleep(3)
+
+
+def json_copy(obj):
+    import json
+    return json.loads(json.dumps(obj))
+
+
+def prueba_estres(args, ses):
+    cfg = ESTRES[args.cluster]
+    clave_vm = getpass.getpass('Contraseña para el usuario %s de las VMs (8+ caracteres): ' % args.guest_user)
+    if clave_vm != getpass.getpass('Repítela: ') or len(clave_vm) < 8:
+        log('Las contraseñas no coinciden o son muy cortas')
+        return False
+    spec = json_copy(cfg['spec'])
+    log('Estrés en %s: %d VM(s) %s' % (args.cluster, len(spec['vms']), ', '.join(
+        '%s %d vCPU/%d MB/%s GB' % (v['name'], v['vcpus'], v['memory_mb'], v['disk_gb']) for v in spec['vms'])))
+    st, body, _ = call(args.url, 'POST', '/v1/slices', ses(), {
+        'course_id': args.course, 'spec': spec,
+        'guest': {'username': args.guest_user, 'password': clave_vm, 'ssh_authorized_keys': []}},
+        headers={'Idempotency-Key': uuid.uuid4().hex})
+    clave_vm = None
     if st != 202:
-        log('   no se aceptó el slice: %s' % body)
+        log('   no se aceptó el slice: HTTP %s %s' % (st, body))
         return False
     sid = body['slice_id']
-    log('   plan del placement: %s' % (body.get('placement') or {}).get('plan'))
+    plan = (body.get('placement') or {}).get('plan') or {}
+    log('   slice %s… plan del placement: %s' % (sid[:8], plan))
+    vistas, sondeado = set(), False
     try:
-        s, _ = estado(args, admin, sid)
+        s, detalle = estado(args, ses(), sid, timeout=900)
         if s != 'READY':
             log('   el slice no llegó a READY (%s)' % s)
             return False
-        if aviso:
-            aviso(sid)
-        return esperar_alertas(args.url, admin, {esperada}, args.hold)
+        hosts = sorted({v.get('host') for v in (detalle or {}).get('vms', []) if v.get('host')} or set(plan.values()))
+        host = hosts[0] if hosts else None
+        log('=' * 100)
+        log('AHORA, en la web (Slices → %s… → consola de cada VM), con el usuario %s:' % (sid[:8], args.guest_user))
+        log('  1) sudo apt-get update && sudo apt-get install -y stress-ng')
+        log('  2) %s' % cfg['comando'])
+        log('Servidor(es) del slice: %s. Mira Grafana → G5 Capacidad mientras tanto.' % ', '.join(hosts))
+        log('CpuAlta / RamRealAlta / RamComprometidaAlta exigen 5 min seguidos sobre el 85 %%. Ctrl+C termina y borra.')
+        log('=' * 100)
+        inicio = time.time()
+        while time.time() - inicio < args.hold:
+            lista = alertas(args.url, ses()) or []
+            activas = {a['alertname']: a for a in lista if a.get('status') == 'firing'}
+            for n in sorted(set(activas) - vistas):
+                log('   ✔ %-22s %s (a los %d s)' % (n, activas[n].get('summary'), time.time() - inicio))
+            vistas |= set(activas)
+            minutos = (time.time() - inicio) / 60
+            if host and not sondeado and ('CpuAlta' in vistas or (args.cluster == 'openstack' and minutos > 8)):
+                sondear_placement(args, ses, cfg, host)
+                sondeado = True
+            if cfg['esperadas'] <= vistas and sondeado:
+                log('Se vieron todas las alertas esperadas.')
+                break
+            time.sleep(15)
+        faltan = cfg['esperadas'] - vistas
+        log('Resultado: %d/%d esperadas%s. Otras vistas: %s' % (
+            len(cfg['esperadas'] & vistas), len(cfg['esperadas']),
+            '' if not faltan else ' — faltan: ' + ', '.join(sorted(faltan)),
+            ', '.join(sorted(vistas - cfg['esperadas'])) or 'ninguna'))
+        return not faltan
+    except KeyboardInterrupt:
+        log('Interrumpido: se borra el slice.')
+        return False
     finally:
-        borrar(args, admin, sid)
-        log('Tras borrar, la alerta pasa a «Resuelta» en unos minutos (marcar «Incluir resueltas»).')
-
-
-def prueba_ram(args, admin):
-    log('RamComprometidaAlta: slice OpenStack de 3 VMs CirrOS de 1 vCPU / 1 GB / 4 GB (umbral: 85 %% durante 5 min)')
-    return prueba_con_hold(args, admin, spec_os('alerta-ram', 3, 1, 1024, 4), 'RamComprometidaAlta')
-
-
-def prueba_cpu(args, admin):
-    log('CpuAlta: slice Linux de 1 VM CirrOS de 4 vCPU / 512 MB / 1 GB (umbral: 85 %% de la CPU del servidor, 5 min)')
-
-    def aviso(sid):
-        log('>>> AHORA: en la web, abre la consola de vm1 del slice %s… (usuario cirros) y ejecuta:' % sid[:8])
-        log('>>>   for i in 1 2 3 4; do (while :; do :; done) & done')
-        log('>>> Para detener la carga al final: kill $(jobs -p)   (el borrado del slice también la detiene)')
-    return prueba_con_hold(args, admin, spec_linux('alerta-cpu', 4, 512, 1), 'CpuAlta', aviso)
+        borrar(args, ses(), sid)
+        log('Tras borrar, las alertas pasan a «Resuelta» en unos minutos (marcar «Incluir resueltas»).')
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('prueba', choices=['seguridad', 'rechazo', 'fallido', 'ram', 'cpu', 'estado'])
+    ap.add_argument('prueba', choices=['seguridad', 'rechazo', 'fallido', 'estres', 'estado'])
     ap.add_argument('--url', default='http://127.0.0.1:8000')
     ap.add_argument('--admin', default='admin123')
     ap.add_argument('--course', default='TEL141')
     ap.add_argument('--espera', type=int, default=240, help='segundos máximos esperando la alerta')
-    ap.add_argument('--hold', type=int, default=None, help='segundos con el slice READY (ram, cpu)')
+    ap.add_argument('--cluster', choices=['linux', 'openstack'], help='clúster del estrés')
+    ap.add_argument('--guest-user', default='alumno', help='usuario de las VMs Ubuntu del estrés')
+    ap.add_argument('--hold', type=int, default=1200, help='segundos máximos de estrés antes de borrar')
     args = ap.parse_args()
-    if args.hold is None:
-        args.hold = 540 if args.prueba == 'cpu' else 480
-    admin = pedir_admin(args.url, args.admin)
+    if args.prueba == 'estres' and not args.cluster:
+        ap.error('estres necesita --cluster linux u openstack')
+    clave = getpass.getpass('Contraseña de %s: ' % args.admin)
+    ses = Sesion(args.url, args.admin, clave)
+    if not ses():
+        raise SystemExit('No se pudo iniciar sesión como %s' % args.admin)
     try:
         if args.prueba == 'estado':
-            mostrar(alertas(args.url, admin) or [])
+            mostrar(alertas(args.url, ses()) or [])
             return 0
-        ok = {'seguridad': prueba_seguridad, 'rechazo': prueba_rechazo, 'fallido': prueba_fallido,
-              'ram': prueba_ram, 'cpu': prueba_cpu}[args.prueba](args, admin)
+        if args.prueba == 'estres':
+            return 0 if prueba_estres(args, ses) else 1
+        ok = {'seguridad': prueba_seguridad, 'rechazo': prueba_rechazo,
+              'fallido': prueba_fallido}[args.prueba](args, ses())
         return 0 if ok else 1
     finally:
-        call(args.url, 'POST', '/v1/auth/logout', admin)
+        call(args.url, 'POST', '/v1/auth/logout', ses.tok)
 
 
 if __name__ == '__main__':
