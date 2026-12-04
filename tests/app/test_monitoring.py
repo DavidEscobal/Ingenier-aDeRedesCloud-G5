@@ -138,6 +138,7 @@ class Api(unittest.TestCase):
         self.assertIn('g5_host_cpu_real_ratio{host="server1",provider="linux",zone="linux"} 0.5', text)
         self.assertIn('g5_slices{provider="openstack",status="FAILED_CLEANED"} 1.0', text)
         self.assertIn('g5_platform_events_total{event="FAILED"} 3.0', text)
+        self.assertIn('g5_platform_events_total{event="FAILED_CLEANED"} 0.0', text)   # en 0, para increase()
         self.assertIn("# TYPE g5_platform_events_total counter", text)
         self.assertIn("g5_job_oldest_active_seconds 42.0", text)
         alert = {"status": "firing", "fingerprint": "abc", "startsAt": "2026-12-02T10:00:00Z",

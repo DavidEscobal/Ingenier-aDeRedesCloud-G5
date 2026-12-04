@@ -309,6 +309,7 @@ async def no_cache(request, call_next):
 LATENCY_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
 REQUESTS = {}     # (method, route, status) -> n
 LATENCY = {}      # (method, route) -> [buckets..., +Inf, sum]
+ZERO_STATUSES = ("401", "500", "502", "503", "504")   # códigos que miran las alertas
 
 
 @app.middleware("http")
@@ -338,8 +339,13 @@ async def red_metrics(request, call_next):
 def metrics():
     lines = ["# HELP g5_http_requests_total Peticiones atendidas por el gateway por método, ruta y código",
              "# TYPE g5_http_requests_total counter"]
+    # Las series de 401 y 5xx de cada ruta de la API existen en 0 desde el arranque: las alertas usan increase(),
+    # que no ve el salto de una serie que nace con su primer valor (25 tokens falsos seguidos daban 0).
+    counts = {(m, r.path, c): 0 for r in app.routes if getattr(r, "path", "").startswith("/v1/")
+              for m in sorted(getattr(r, "methods", None) or ()) if m != "HEAD" for c in ZERO_STATUSES}
+    counts.update(REQUESTS)
     lines += ['g5_http_requests_total{method="%s",route="%s",status="%s"} %d' % (m, r, c, n)
-              for (m, r, c), n in sorted(dict(REQUESTS).items())]
+              for (m, r, c), n in sorted(counts.items())]
     lines += ["# HELP g5_http_request_duration_seconds Latencia de las peticiones del gateway",
               "# TYPE g5_http_request_duration_seconds histogram"]
     for (m, r), h in sorted(dict(LATENCY).items()):

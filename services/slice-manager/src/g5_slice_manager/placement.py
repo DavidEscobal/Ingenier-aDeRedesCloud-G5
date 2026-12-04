@@ -21,6 +21,9 @@ LEDGER_TTL_S = 90
 # Decisiones del VM Placement por (proveedor, estado) desde que arrancó el proceso: contador para Prometheus
 # (PLAN_FOUND, HEURISTIC_NO_PLAN = rechazo por recursos, PLANNING_TIMEOUT, ...).
 DECISIONS = {}
+# Estados posibles del VM Placement: /metrics los publica en 0 desde el arranque. Si una serie nace recién con su
+# primer rechazo, Prometheus no ve ese salto (increase() necesita un valor anterior) y la alerta no se dispara.
+DECISION_STATUSES = ("PLAN_FOUND", "HEURISTIC_NO_PLAN", "PLANNING_TIMEOUT", "INVALID_OR_ERROR")
 DISK_MARGIN_MB = 2048   # el mismo margen (`disk_margin_gb`) que exige el agente Linux antes de crear VMs
 PROVIDERS = ("linux", "openstack")   # orden fijo: candados y desempate del modo automático
 

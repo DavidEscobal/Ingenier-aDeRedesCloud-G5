@@ -24,7 +24,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .guest import GuestAccess, with_guest
-from .placement import DECISIONS, Planner
+from .placement import DECISION_STATUSES, DECISIONS, PROVIDERS, Planner
 
 
 class Health(BaseModel):
@@ -476,8 +476,10 @@ async def validation_error(request, exc):
 def metrics():
     lines = ["# HELP g5_placement_decisions_total Decisiones del VM Placement por proveedor y resultado",
              "# TYPE g5_placement_decisions_total counter"]
+    counts = {(p, s): 0 for p in PROVIDERS for s in DECISION_STATUSES}   # series en 0 desde el arranque
+    counts.update(DECISIONS)
     lines += ['g5_placement_decisions_total{provider="%s",status="%s"} %d' % (p, s, n)
-              for (p, s), n in sorted(dict(DECISIONS).items())]
+              for (p, s), n in sorted(counts.items())]
     return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 

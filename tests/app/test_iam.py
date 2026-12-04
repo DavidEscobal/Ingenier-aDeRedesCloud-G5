@@ -166,6 +166,17 @@ class IAMTests(unittest.TestCase):
         self.assertEqual(self.call("GET", "/v1/auth/me", token=token).status_code, 401)
         self.login("student", self.password + "new")
 
+    def test_metricas_de_rechazo_existen_en_cero_antes_del_primero(self):
+        # increase() no ve el salto de una serie que nace con su primer valor: sin estas series en 0, el primer
+        # ataque (fuerza bruta o accesos denegados a una acción nueva) no dispararía la alerta.
+        student, token = self.user("student", "student")
+        self.assertEqual(self.call("GET", "/v1/auth/me", token=token).status_code, 200)
+        metrics = self.client.get("/metrics").text
+        self.assertIn('g5_iam_audit_events_total{action="login",outcome="denied"} 0', metrics)
+        self.assertIn('g5_iam_audit_events_total{action="login",outcome="rate_limited"} 0', metrics)
+        self.assertIn('g5_iam_audit_events_total{action="identity.read",outcome="allowed"}', metrics)
+        self.assertIn('g5_iam_audit_events_total{action="identity.read",outcome="denied"} 0', metrics)
+
     def test_throttle_and_input_secrecy(self):
         for _ in range(5):
             result = self.client.post("/v1/auth/login", json={"username": "missing", "password": "wrong"})

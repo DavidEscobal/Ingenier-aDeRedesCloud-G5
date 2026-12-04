@@ -67,7 +67,10 @@ def render(sample, now, collector_error, alerts_firing=None):
     out.add("g5_jobs_active", "gauge", "Trabajos de despliegue o borrado en curso", platform.get("jobs_active"))
     out.add("g5_job_oldest_active_seconds", "gauge", "Antigüedad del trabajo activo más viejo",
             platform.get("oldest_active_job_s"))
-    for event, n in sorted((platform.get("events") or {}).items()):
+    # FAILED y FAILED_CLEANED existen en 0 aunque nunca haya fallado un slice: la alerta SliceFallido usa increase(),
+    # que no ve el salto de una serie que nace con su primer valor.
+    events = {"FAILED": 0, "FAILED_CLEANED": 0, **(platform.get("events") or {})}
+    for event, n in sorted(events.items()):
         out.add("g5_platform_events_total", "counter", "Eventos del historial de slices", n, event=event)
     for (severity, category), n in sorted((alerts_firing or {}).items()):
         out.add("g5_alerts_firing", "gauge", "Alertas activas recibidas de Alertmanager", n,

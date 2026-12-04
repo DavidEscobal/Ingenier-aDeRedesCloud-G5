@@ -152,6 +152,15 @@ class SlicePlacement(unittest.TestCase):
         self.assertIn('g5_placement_decisions_total{provider="openstack",status="PLAN_FOUND"} 1', text)
         self.assertIn('g5_placement_decisions_total{provider="openstack",status="HEURISTIC_NO_PLAN"} 1', text)
 
+    def test_metricas_de_decisiones_existen_en_cero_antes_del_primer_rechazo(self):
+        # Si la serie naciera con el primer rechazo, increase() no vería el salto y PlacementRechaza no se dispararía.
+        DECISIONS.clear()
+        self.addCleanup(DECISIONS.clear)
+        text = slice_main.metrics().body.decode()
+        for provider in ("linux", "openstack"):
+            self.assertIn('g5_placement_decisions_total{provider="%s",status="HEURISTIC_NO_PLAN"} 0' % provider, text)
+        self.assertEqual(DECISIONS, {})
+
     def test_vista_previa_muestra_el_plan_y_el_estado_de_cada_servidor_sin_desplegar(self):
         DECISIONS.clear()
         self.addCleanup(DECISIONS.clear)

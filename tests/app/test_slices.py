@@ -384,6 +384,11 @@ class SliceFlowTests(unittest.TestCase):
         self.assertIn('g5_http_requests_total{method="GET",route="/v1/slices",status="200"}', text)
         self.assertIn('g5_http_requests_total{method="GET",route="/v1/slices",status="401"}', text)
         self.assertIn('route="/v1/slices/{slice_id}"', text)            # plantilla, nunca el id concreto
+        # Rutas aún no usadas: sus series de 401 y 5xx existen en 0 (si nacieran con el primer error, increase()
+        # no vería ese salto y las alertas TokensInvalidosEnGateway / ErroresDelServidorEnGateway no se dispararían).
+        self.assertIn('g5_http_requests_total{method="GET",route="/v1/images",status="401"} 0', text)
+        self.assertIn('g5_http_requests_total{method="DELETE",route="/v1/slices/{slice_id}",status="503"} 0', text)
+        self.assertNotIn('route="/metrics"', text)
         self.assertNotIn("0" * 32, text)
         self.assertIn('g5_http_request_duration_seconds_count{method="GET",route="/v1/slices"}', text)
 

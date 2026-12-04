@@ -115,7 +115,13 @@ def metrics(request: Request):
         return str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
     lines = ["# HELP g5_iam_audit_events_total Eventos de auditoría del IAM por acción y resultado",
              "# TYPE g5_iam_audit_events_total counter"]
-    lines += ['g5_iam_audit_events_total{action="%s",outcome="%s"} %d' % (esc(a), esc(o), n) for a, o, n in rows]
+    # Las series que usan las alertas existen en 0 antes del primer rechazo: si naciera con él, increase() no ve
+    # ese salto inicial y la alerta no se dispara. Cada acción ya registrada tiene también su serie «denied».
+    counts = {("login", "denied"): 0, ("login", "rate_limited"): 0}
+    counts.update({(a, "denied"): 0 for a, _, _ in rows})
+    counts.update({(a, o): n for a, o, n in rows})
+    lines += ['g5_iam_audit_events_total{action="%s",outcome="%s"} %d' % (esc(a), esc(o), n)
+              for (a, o), n in sorted(counts.items())]
     lines += ["# HELP g5_iam_active_users Usuarios activos", "# TYPE g5_iam_active_users gauge",
               "g5_iam_active_users %d" % users]
     return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
