@@ -13,7 +13,7 @@ Pruebas (una por ejecución, para no mezclar efectos):
              espera a que se ejecute stress-ng en la consola de cada VM (el script imprime los comandos), vigila las
              alertas, y cuando la CPU del servidor pasa el límite pide 3 slices pequeños fijados en ese servidor
              para que el VM Placement los rechace. Al terminar (--hold s, por defecto 1200, o Ctrl+C) borra todo.
-               linux:     1 VM Ubuntu 20.04 de 4 vCPU / 2560 MB / 4 GB → CpuAlta, RamRealAlta, PlacementRechaza
+               linux:     1 VM Ubuntu 20.04 de 4 vCPU / 2560 MB / 2,5 GB → CpuAlta, RamRealAlta, PlacementRechaza
                           (y DiscoRealAlto si el disco del servidor llega al 85 %).
                openstack: 3 VMs Ubuntu 24.04 de 1 vCPU / 1 GB / 4 GB en un worker → RamComprometidaAlta,
                           PlacementRechaza y CpuAlta si la carga del worker pasa el 85 % (4 núcleos, 3 vCPU).
@@ -204,11 +204,11 @@ ESTRES = {
     'linux': {
         'spec': {'name': 'estres-linux', 'provider': 'linux', 'networks': [{'name': 'lan'}],
                  'vms': [{'name': 'vm1', 'image': 'focal-server-cloudimg-amd64', 'vcpus': 4, 'memory_mb': 2560,
-                          'disk_gb': 4, 'internet': True, 'nics': [{'network': 'lan'}]}]},
+                          'disk_gb': 2.5, 'internet': True, 'nics': [{'network': 'lan'}]}]},
         'sonda': {'name': 'sonda-placement', 'provider': 'linux', 'networks': [{'name': 'lan'}],
                   'vms': [{'name': 'vm1', 'image': 'cirros-062', 'vcpus': 1, 'memory_mb': 512, 'disk_gb': 1,
                            'nics': [{'network': 'lan'}]}]},
-        'comando': 'stress-ng --cpu 4 --vm 1 --vm-bytes 85% --hdd 1 --hdd-bytes 1G --timeout 15m --metrics-brief',
+        'comando': 'stress-ng --cpu 4 --vm 1 --vm-bytes 85% --hdd 1 --hdd-bytes 512M --timeout 15m --metrics-brief',
         'esperadas': {'CpuAlta', 'RamRealAlta', 'PlacementRechaza'},
     },
     'openstack': {
