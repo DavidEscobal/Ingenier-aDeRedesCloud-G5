@@ -77,6 +77,12 @@ b.add("bargauge", "RAM comprometida por VMs", [q('g5_host_ram_committed_ratio', 
       unit="percentunit", defaults=THRESH, options={"orientation": "horizontal", "displayMode": "gradient"})
 b.add("bargauge", "Disco comprometido por VMs", [q('g5_host_disk_committed_ratio', "{{host}}", True)], w=8,
       unit="percentunit", defaults=THRESH, options={"orientation": "horizontal", "displayMode": "gradient"})
+b.add("bargauge", "RAM real en uso (Linux)", [q('g5_host_memory_used_ratio', "{{host}}", True)], w=12,
+      unit="percentunit", defaults=THRESH, options={"orientation": "horizontal", "displayMode": "gradient"},
+      desc="Medida por el agente (MemAvailable). Sube con stress-ng --vm; la comprometida no cambia.")
+b.add("bargauge", "Disco real en uso (Linux)", [q('g5_host_disk_used_ratio', "{{host}}", True)], w=12,
+      unit="percentunit", defaults=THRESH, options={"orientation": "horizontal", "displayMode": "gradient"},
+      desc="Sistema de archivos de los discos de VM. Sube con stress-ng --hdd (los qcow2 crecen al escribir).")
 b.add("timeseries", "CPU real en el tiempo", [q('g5_host_cpu_real_ratio', "{{host}}")], unit="percentunit",
       defaults={"min": 0, "max": 1})
 b.add("timeseries", "RAM comprometida en el tiempo", [q('g5_host_ram_committed_ratio', "{{host}}")],

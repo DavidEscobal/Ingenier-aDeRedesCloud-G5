@@ -55,6 +55,12 @@ def render(sample, now, collector_error, alerts_firing=None):
                     1 - available / total, **key)
         out.add("g5_host_disk_committed_ratio", "gauge", "Disco comprometido por VMs / disco del servidor",
                 _ratio(h.get("disk_used_mb"), h.get("disk_mb")), **key)
+        # Disco real (solo Linux: el agente mide el sistema de archivos donde viven los discos de las VMs). En
+        # OpenStack no hay acceso a los workers; disk_available_least de Nova es un peor caso, no un uso real.
+        disk_total, disk_free = h.get("disk_total_mb"), h.get("disk_free_mb")
+        if h["provider"] == "linux" and disk_total and disk_free is not None:
+            out.add("g5_host_disk_used_ratio", "gauge", "Disco real en uso / total (medido por el agente)",
+                    1 - disk_free / disk_total, **key)
         out.add("g5_host_vms", "gauge", "VMs en el servidor", h.get("vms"), **key)
         if h.get("age_s") is not None:
             out.add("g5_host_telemetry_age_seconds", "gauge", "Antigüedad de la telemetría del servidor", h["age_s"], **key)

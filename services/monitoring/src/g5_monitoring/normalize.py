@@ -24,6 +24,7 @@ def linux_hosts(rows, now):
             "memory_total_mb": m.get("memory_total_mb") if m else None,
             "memory_available_mb": m.get("memory_available_mb") if m else None,
             "disk_free_mb": m.get("disk_free_mb") if m else None,
+            "disk_total_mb": m.get("disk_total_mb") if m else None,   # sistema de archivos de los discos de VM
             "load": m.get("load") if m else None,
             "vm_usage": m.get("vms", []) if m else [],
             "measured_at": m.get("timestamp") if m else None,

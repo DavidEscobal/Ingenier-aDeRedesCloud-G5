@@ -19,5 +19,5 @@ receivers:
 
 inhibit_rules:
   - source_matchers: [alertname="ServidorCaido"]
-    target_matchers: [alertname=~"CpuAlta|RamComprometidaAlta|DiscoComprometidoAlto"]
+    target_matchers: [alertname=~"CpuAlta|RamComprometidaAlta|DiscoComprometidoAlto|RamRealAlta|DiscoRealAlto"]
     equal: [host]

@@ -161,6 +161,11 @@ def borrar(args, admin, sid):
 
 def prueba_rechazo(args, admin):
     log('PlacementRechaza: 3 slices OpenStack de 3 VMs de 8 vCPU / 8 GB (no caben en ningún worker)')
+    # Sin 7e7a026 desplegado, la serie de rechazos nace con el primero y increase() no lo ve: un rechazo previo
+    # la crea y se espera a que Prometheus la lea (raspa cada 15 s) antes de los 3 que cuentan.
+    st, _ = crear(args, admin, spec_os('alerta-rechazo-0', 3, 8, 8192, 1))
+    log('   rechazo previo (crea la serie): HTTP %s; esperando 40 s…' % st)
+    time.sleep(40)
     for i in range(3):
         st, body = crear(args, admin, spec_os('alerta-rechazo-%d' % (i + 1), 3, 8, 8192, 1))
         log('   intento %d: HTTP %s %s' % (i + 1, st, (body or {}).get('detail', '') if isinstance(body, dict) else ''))

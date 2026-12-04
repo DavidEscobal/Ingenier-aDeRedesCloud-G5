@@ -25,7 +25,8 @@ def sample(ts, cpu=120):
          "capacity": {"vcpus": 4, "memory_mb": 3840, "disk_gb": 6},
          "allocated": {"vms": 2, "vcpus": 2, "memory_mb": 1024, "disk_gb": 2},
          "metrics": {"timestamp": ts, "cpu_cores": 4, "cpu_real_cent": cpu, "memory_total_mb": 3936,
-                     "memory_available_mb": 2500, "disk_free_mb": 9000, "load": [0.2, 0.1, 0.1],
+                     "memory_available_mb": 2500, "disk_free_mb": 9000, "disk_total_mb": 12000,
+                     "load": [0.2, 0.1, 0.1],
                      "vms": [{"sid": "a" * 32, "vm": "vm1", "pid": 1, "rss_mb": 200, "cpu_cent": 7}]}},
         {"node": "server2", "zone": "linux", "enabled": True,
          "capacity": {"vcpus": 4, "memory_mb": 3840, "disk_gb": 6},
@@ -138,6 +139,10 @@ class Api(unittest.TestCase):
         self.assertIn('g5_host_cpu_real_ratio{host="server1",provider="linux",zone="linux"} 0.5', text)
         self.assertIn('g5_slices{provider="openstack",status="FAILED_CLEANED"} 1.0', text)
         self.assertIn('g5_platform_events_total{event="FAILED"} 3.0', text)
+        # Uso real (estrés): RAM 1 - 2500/3936 y disco 1 - 9000/12000, solo Linux (en OpenStack no se mide)
+        self.assertIn('g5_host_memory_used_ratio{host="server1",provider="linux",zone="linux"} 0.3648', text)
+        self.assertIn('g5_host_disk_used_ratio{host="server1",provider="linux",zone="linux"} 0.25', text)
+        self.assertNotIn('g5_host_disk_used_ratio{host="worker1"', text)
         self.assertIn('g5_platform_events_total{event="FAILED_CLEANED"} 0.0', text)   # en 0, para increase()
         self.assertIn("# TYPE g5_platform_events_total counter", text)
         self.assertIn("g5_job_oldest_active_seconds 42.0", text)

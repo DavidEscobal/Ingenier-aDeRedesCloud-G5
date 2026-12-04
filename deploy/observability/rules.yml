@@ -99,6 +99,20 @@ groups:
         annotations:
           summary: '{{ $labels.host }}: disco comprometido {{ $value | humanizePercentage }}'
           description: "Queda poco disco para nuevas VMs."
+      - alert: RamRealAlta
+        expr: g5_host_memory_used_ratio > 0.85
+        for: 5m
+        labels: {severity: warning, category: capacidad}
+        annotations:
+          summary: '{{ $labels.host }}: RAM real en uso {{ $value | humanizePercentage }}'
+          description: "Las VMs consumen de verdad la RAM del servidor (p. ej. stress-ng --vm). Solo Linux."
+      - alert: DiscoRealAlto
+        expr: g5_host_disk_used_ratio > 0.85
+        for: 2m
+        labels: {severity: warning, category: capacidad}
+        annotations:
+          summary: '{{ $labels.host }}: disco real en uso {{ $value | humanizePercentage }}'
+          description: "Los discos de las VMs crecen al escribir (p. ej. stress-ng --hdd); el placement lo descuenta. Solo Linux."
       - alert: DiscoAppServerAlto
         expr: 1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} > 0.85
         for: 5m
