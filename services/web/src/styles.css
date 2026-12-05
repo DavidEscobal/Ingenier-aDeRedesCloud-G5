@@ -223,3 +223,12 @@ input:focus, select:focus { outline: 2px solid #9cc3e4; border-color: var(--bran
 .placement-option + .placement-option { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 12px; }
 .placement-option h3 { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
 .placement-preview .table { display: block; overflow-x: auto; }
+
+/* Auditoría */
+.audit-filters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; align-items: flex-end; }
+.audit-filters label { display: flex; flex-direction: column; gap: 4px; }
+.audit-filters label.audit-check { flex-direction: row; align-items: center; gap: 6px; }
+.audit-table .audit-day td { background: #f1f5f9; font-weight: 600; font-size: 13px; color: var(--text); }
+.audit-table tr.audit-denied td { background: var(--bad-bg); }
+.audit-count { margin-left: 8px; font-size: 12px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--off-bg); color: var(--off-fg); }
+.nowrap { white-space: nowrap; }

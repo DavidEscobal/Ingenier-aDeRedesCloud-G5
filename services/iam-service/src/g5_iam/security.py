@@ -34,6 +34,16 @@ def authenticate(db, secret, settings, token):
         raise unauthorized() from None
 
 
+def identify(secret, settings, token):
+    """Solo para la auditoría de un rechazo: dueño de un token auténtico (firma, emisor y audiencia válidos) que ya
+    no sirve por vencido o por sesión cerrada. Nunca concede acceso. None si el token no es nuestro."""
+    try:
+        return jwt.decode(token, secret, algorithms=["HS256"], issuer=settings.issuer, audience=settings.audience,
+                          options={"require": ["sub", "exp", "jti"], "verify_exp": False})
+    except jwt.InvalidTokenError:
+        return None
+
+
 def login(store, settings, secret, body):
     now = int(time.time())
     subject = hashlib.sha256(body.username.encode()).hexdigest()
@@ -41,12 +51,12 @@ def login(store, settings, secret, body):
     with store.transaction() as db:
         db.execute("DELETE FROM login_attempts WHERE at<=?", (now - 60,))
         limited = db.execute("SELECT COUNT(*) FROM login_attempts WHERE subject=?", (subject,)).fetchone()[0] >= 5
-        if limited:
-            audit(db, None, "login", None, "rate_limited")
-        else:
-            db.execute("INSERT INTO login_attempts VALUES(?,?)", (subject, now))
         row = db.execute("SELECT * FROM users WHERE username=?", (body.username,)).fetchone()
         user = dict(row) if row else None
+        if limited:   # auditoría: la cuenta atacada, o el nombre probado si no existe (ya validado por el modelo)
+            audit(db, user["id"] if user else None, "login", None if user else body.username, "rate_limited")
+        else:
+            db.execute("INSERT INTO login_attempts VALUES(?,?)", (subject, now))
     if limited:
         raise HTTPException(429, "too_many_attempts", headers={"Retry-After": "60"})
     password_hash = user["password_hash"] if user else DUMMY_HASH
@@ -55,7 +65,8 @@ def login(store, settings, secret, body):
         # Recheck account and password after hashing: disable/reset may have raced login.
         current = db.execute("SELECT * FROM users WHERE username=?", (body.username,)).fetchone()
         accepted = bool(valid and current and current["active"] and current["password_hash"] == password_hash)
-        audit(db, current["id"] if current else None, "login", None, "allowed" if accepted else "denied")
+        audit(db, current["id"] if current else None, "login", None if current else body.username,
+              "allowed" if accepted else "denied")
         if accepted:
             if replacement:
                 db.execute("UPDATE users SET password_hash=? WHERE id=?", (replacement, current["id"]))

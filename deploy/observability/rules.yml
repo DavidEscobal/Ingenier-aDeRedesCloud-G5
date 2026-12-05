@@ -9,7 +9,7 @@ groups:
           summary: '{{ $value | printf "%.0f" }} inicios de sesión fallidos o limitados en 5 min'
           description: "Posible fuerza bruta contra el IAM. Revisar la página Auditoría (usuario y hora)."
       - alert: AccesosDenegadosRepetidos
-        expr: sum(increase(g5_iam_audit_events_total{action!="login",outcome="denied"}[10m])) >= 10
+        expr: sum(increase(g5_iam_audit_events_total{action!~"login|session.expired|session.closed",outcome="denied"}[10m])) >= 10
         labels: {severity: warning, category: seguridad}
         annotations:
           summary: '{{ $value | printf "%.0f" }} operaciones denegadas por política en 10 min'

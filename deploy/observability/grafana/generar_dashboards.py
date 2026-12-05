@@ -150,13 +150,13 @@ b.add("stat", "Bloqueos por rate limit (1 h)",
          None, True)], w=6, h=5, defaults={"decimals": 0, "thresholds": {"mode": "absolute", "steps": [
           {"color": "green", "value": None}, {"color": "red", "value": 1}]}})
 b.add("stat", "Operaciones denegadas (1 h)",
-      [q('sum(increase(g5_iam_audit_events_total{action!="login",outcome="denied"}[1h])) or vector(0)', None, True)],
+      [q('sum(increase(g5_iam_audit_events_total{action!~"login|session.expired|session.closed",outcome="denied"}[1h])) or vector(0)', None, True)],
       w=6, h=5, defaults={"decimals": 0})
 b.add("stat", "Usuarios activos", [q('g5_iam_active_users', None, True)], w=6, h=5)
 b.add("timeseries", "Logins por resultado (por 5 min)",
       [q('sum by (outcome) (increase(g5_iam_audit_events_total{action="login"}[5m]))', "{{outcome}}")], w=12)
 b.add("timeseries", "Denegaciones por acción (por 10 min)",
-      [q('sum by (action) (increase(g5_iam_audit_events_total{outcome="denied",action!="login"}[10m]))',
+      [q('sum by (action) (increase(g5_iam_audit_events_total{outcome="denied",action!~"login|session.expired|session.closed"}[10m]))',
          "{{action}}")], w=12)
 b.row("API y alertas")
 b.add("timeseries", "Tokens inválidos en el gateway (401 por 5 min)",

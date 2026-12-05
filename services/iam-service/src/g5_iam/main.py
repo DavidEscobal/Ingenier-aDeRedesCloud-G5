@@ -3,6 +3,7 @@ from fastapi import Path as PathParam
 import hashlib
 import hmac
 import sqlite3
+import time
 import uuid
 from contextlib import asynccontextmanager
 
@@ -15,7 +16,7 @@ from .models import (AuthorizationRequest, CourseCreate, Decision, Login, Member
                      Message, PasswordChange, PasswordReset, Person, ResourceCreate, SliceRegistration,
                      TokenResponse, UserCreate, UserUpdate, UserView)
 from .policy import decide
-from .security import PASSWORDS, authenticate, login as perform_login, unauthorized
+from .security import PASSWORDS, authenticate, identify, login as perform_login, unauthorized
 from .settings import Settings
 from .store import Store, audit, public_user, require_row
 
@@ -77,7 +78,14 @@ def context(request: Request, credentials: HTTPAuthorizationCredentials | None =
     except HTTPException as exc:
         if exc.status_code in (401, 403):
             route = request.scope.get("route")
-            store.record(actor, request.method + " " + (route.path if route else "request"), None, "denied")
+            action, resource = request.method + " " + (route.path if route else "request"), None
+            # Token auténtico pero inútil: se registra de quién era (sesión vencida o cerrada) y la ruta pedida.
+            if actor is None and credentials and credentials.scheme.lower() == "bearer":
+                claims = identify(request.app.state.secret, request.app.state.settings, credentials.credentials)
+                if claims:
+                    actor, resource = str(claims["sub"]), action
+                    action = "session.expired" if claims["exp"] <= time.time() else "session.closed"
+            store.record(actor, action, resource, "denied")
         raise
 
 

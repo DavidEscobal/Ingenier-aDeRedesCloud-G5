@@ -146,7 +146,7 @@
       "uid": "g5-prometheus"
      },
      "refId": "A",
-     "expr": "sum(increase(g5_iam_audit_events_total{action!=\"login\",outcome=\"denied\"}[1h])) or vector(0)",
+     "expr": "sum(increase(g5_iam_audit_events_total{action!~\"login|session.expired|session.closed\",outcome=\"denied\"}[1h])) or vector(0)",
      "instant": true,
      "range": false
     }
@@ -243,7 +243,7 @@
       "uid": "g5-prometheus"
      },
      "refId": "A",
-     "expr": "sum by (action) (increase(g5_iam_audit_events_total{outcome=\"denied\",action!=\"login\"}[10m]))",
+     "expr": "sum by (action) (increase(g5_iam_audit_events_total{outcome=\"denied\",action!~\"login|session.expired|session.closed\"}[10m]))",
      "legendFormat": "{{action}}"
     }
    ],

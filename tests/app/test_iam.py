@@ -166,6 +166,38 @@ class IAMTests(unittest.TestCase):
         self.assertEqual(self.call("GET", "/v1/auth/me", token=token).status_code, 401)
         self.login("student", self.password + "new")
 
+    def test_auditoria_identifica_al_dueno_de_un_token_vencido_o_cerrado(self):
+        student, token = self.user("student", "student")
+        claims = jwt.decode(token, self.secret, algorithms=["HS256"], audience="g5-app", issuer="g5-iam")
+        expired = jwt.encode({**claims, "exp": int(time.time()) - 1}, self.secret, algorithm="HS256")
+        self.assertEqual(self.call("GET", "/v1/auth/me", token=expired).status_code, 401)
+        self.assertEqual(self.call("POST", "/v1/auth/logout", token=token).status_code, 200)
+        self.assertEqual(self.call("GET", "/v1/auth/me", token=token).status_code, 401)
+        forged = jwt.encode(claims, "x" * 64, algorithm="HS256")       # firma ajena: no se atribuye a nadie
+        self.assertEqual(self.call("GET", "/v1/auth/me", token=forged).status_code, 401)
+        events = self.call("GET", "/v1/iam/audit").json()
+        denied = [e for e in events if e["outcome"] == "denied"]
+        self.assertEqual([(e["actor_id"], e["action"], e["resource_id"]) for e in denied[::-1]], [
+            (student["id"], "session.expired", "GET /v1/auth/me"),
+            (student["id"], "session.closed", "GET /v1/auth/me"),
+            (None, "GET /v1/auth/me", None)])
+        self.assertNotIn(token, json.dumps(events))
+
+    def test_auditoria_de_login_fallido_guarda_usuario_o_nombre_probado(self):
+        student, _ = self.user("student", "student")
+        for name in ("student", "fantasma"):
+            self.assertEqual(self.client.post("/v1/auth/login", json={"username": name, "password": "wrong-pass"})
+                             .status_code, 401)
+        for _ in range(5):   # 1 + 4 llenan el cupo de 5 por minuto; el sexto queda limitado
+            self.client.post("/v1/auth/login", json={"username": "fantasma", "password": "wrong-pass"})
+        events = self.call("GET", "/v1/iam/audit").json()
+        logins = [(e["actor_id"], e["resource_id"], e["outcome"]) for e in events
+                  if e["action"] == "login" and e["outcome"] != "allowed"]
+        self.assertEqual(logins[0], (None, "fantasma", "rate_limited"))
+        self.assertIn((student["id"], None, "denied"), logins)
+        self.assertIn((None, "fantasma", "denied"), logins)
+        self.assertNotIn("wrong-pass", json.dumps(events))
+
     def test_metricas_de_rechazo_existen_en_cero_antes_del_primero(self):
         # increase() no ve el salto de una serie que nace con su primer valor: sin estas series en 0, el primer
         # ataque (fuerza bruta o accesos denegados a una acción nueva) no dispararía la alerta.
