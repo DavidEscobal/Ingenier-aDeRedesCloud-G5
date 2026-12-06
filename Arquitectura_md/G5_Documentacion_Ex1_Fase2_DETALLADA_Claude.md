@@ -611,7 +611,7 @@ Las credenciales de servicio permanecen en el driver; el usuario recibe únicame
 
 ### 4.7.1 Objetivo y alcance
 
-Se adopta Best Fit Decreasing con demanda estocástica por franja horaria y un submódulo de Calibración de Sobreasignación dentro de VM Placement. La calibración propone ratios de CPU y disco a partir del historial; el plan utiliza los ratios efectivos, la telemetría reciente y las restricciones de recursos. La prioridad es limitar la contención; entre planes admisibles se favorece consolidar VMs en hosts ya ocupados. Todas las VMs del slice pertenecen a un único clúster y a la zona solicitada, o se devuelve un rechazo explicado. Con iguales entradas y versiones, la decisión es reproducible. La realocación automática queda como extensión.
+Se adopta la heurística **BCDP v2** (llenado host por host con producto punto, refinamiento por intercambios, reparación y eliminación de hosts), implementada en el servicio sin estado `vm-placement`; la propuesta inicial de Best Fit Decreasing (BFD) se conserva solo como referencia de comparación (4.7.10). El diseño contempla además demanda estocástica por franja horaria y un submódulo de Calibración de Sobreasignación; el estado de implementación de cada parte se resume en 4.7.11. La calibración propone ratios de CPU y disco a partir del historial; el plan utiliza los ratios efectivos, la telemetría reciente y las restricciones de recursos. La prioridad es limitar la contención; entre planes admisibles se favorece consolidar VMs en hosts ya ocupados. Todas las VMs del slice pertenecen a un único clúster y a la zona solicitada, o se devuelve un rechazo explicado. Con iguales entradas y versiones, la decisión es reproducible. La realocación automática queda como extensión.
 
 Consolidar significa concentrar VMs compatibles para maximizar los hosts sin VMs de tenant, tras satisfacer todas las restricciones del slice. La sección 4.7.9 formaliza esta función objetivo y la 4.7.10 la compara con un solver. Liberar un host no garantiza ahorro eléctrico si permanece encendido con el mismo consumo de reposo; no se reportan watts ahorrados sin un modelo medido y una reducción real del consumo.
 
@@ -668,21 +668,31 @@ Sin historial representativo, con franjas o tipos de día sin cobertura, depende
 
 Q₀.₉₉ representa el percentil empírico 99 de la demanda agregada y K el pico conocido, incluido el fondo. H contiene las franjas que alcanzará el slice. Una VM persistente creada de noche también se evalúa contra las horas diurnas. Solo una duración acotada y controlada permite limitar H; no se admite una VM bajo el supuesto de una migración posterior que esta versión no implementa.
 
-### 4.7.4 Heurística, reservas y tiempo de cálculo
+### 4.7.4 Heurística BCDP v2, reservas y tiempo de cálculo
 
-Antes de ordenar las VMs se obtiene una instantánea de inventario, reservas, ratios efectivos y telemetría vigente. Las recomendaciones de calibración sin aprobación no alteran esa instantánea. BFD ordena las VMs por demanda CPU prevista en su peor franja, después vCPU, RAM, disco e identificador. Cada candidato debe cumplir clúster, zona, salud, imagen, conectividad, cuotas, puertos, límites nominales y consumo real y previsto. Entre hosts admisibles se prefiere uno ya ocupado y luego el que quede más cerca del 85 % sin excederlo. Los desempates usan menor RAM libre reservable, menor disco libre reservable e ID estable. Cada asignación provisional actualiza los compromisos y la demanda antes de evaluar la siguiente VM.
+Antes de planificar, el Slice Manager obtiene del Monitoreo una instantánea por host (capacidad, compromisos, CPU real y edad del dato) y le suma los planes admitidos en los últimos 90 s que el monitoreo aún no refleja. VM Placement filtra los hosts por zona, salud y telemetría vigente (≤ 15 s), informa cada descarte con su motivo y descuenta primero las VMs que el usuario fijó en un host. Cada host y cada VM se representan como vectores de cuatro dimensiones en unidades enteras: vCPU nominales, CPU real en centésimas de núcleo, RAM en MB y disco en MB.
 
-Los filtros contables son V_cpu + v_cpu ≤ C_neta × r_cpu, M_comp + m_vm ≤ M_neta × 1.0 y D_virt + d_vm ≤ D_neto × r_disco. Las letras mayúsculas representan compromisos existentes y pendientes; las minúsculas, la nueva VM. Cada recurso se contabiliza una sola vez. r_cpu y r_disco son valores efectivos por host o pool; en implementación r_disco = 1.0. El pool compartido se cuenta una sola vez para todos sus hosts.
+Restricciones por host h y dimensión q: uso_h,q + Σ_{i→h} dem_i,q ≤ cap_h,q, con cap = (2 × núcleos, 0,85 × 100 × núcleos, RAM, disco). La CPU se controla dos veces: el techo nominal admite sobreasignación 2:1 y la CPU real medida no puede superar el 85 %. Un dato de CPU ausente no equivale a cero: se presupuesta el 100 % de las vCPU comprometidas. Una VM nueva sin perfil se cuenta al 100 % de sus vCPU.
 
-Además se exige CPU real ≤ 85 % y R_h ≤ 0.85 C_h en todas las franjas relevantes, con el fondo del host incluido una sola vez. C_h conserva la capacidad CPU de referencia del modelo; el ratio no multiplica el denominador del porcentaje real. MemAvailable, presión de memoria, espacio físico proyectado, E/S, red y salud deben ser admisibles. Una recomendación histórica favorable no anula un bloqueo en tiempo real.
+BCDP v2 trata el slice como una unidad:
 
-![Diagrama de flujo de Best Fit Decreasing (BFD)](media/image24.png)
+1. Llena primero los hosts ya ocupados, que no aumentan Z.
+2. Para llenar un host elige, entre las VMs pendientes que caben, la de mayor producto punto ponderado entre su demanda y la capacidad libre del host; los pesos normalizan por la capacidad media y crecen con la escasez de cada recurso.
+3. Refina el host: intercambia una VM colocada por una o dos pendientes que ocupen mejor el espacio.
+4. Si quedan VMs, simula el llenado de los k hosts vacíos más grandes y abre el que absorbe más demanda.
+5. Si alguna VM no tiene destino, repara moviendo VMs del mismo slice (nunca VMs en ejecución) para hacerle sitio.
+6. Intenta vaciar los hosts nuevos menos cargados moviendo sus VMs a hosts ya usados.
+7. Si no hay plan, repite con otras tres configuraciones de parámetros antes de rechazar.
 
-*Flujo de la heurística BFD. Las reservas provisionales son del cálculo; Slice Manager confirma el plan completo. Fuente: Módulo de VM Placement G5, sección 4.*
+Todo plan pasa por un validador independiente que comprueba que cada VM tenga exactamente un host y que ningún host exceda ninguna dimensión. Si no hay plan, la respuesta explica el recurso total insuficiente, la VM que no cabe en ningún host o la fragmentación de la capacidad libre. Las VMs del slice se asignan todas o se rechaza el slice completo.
 
-Si alguna VM queda sin destino, no se ejecuta un plan parcial ni quedan reservas durables del intento. Slice Manager revalida inventario, métricas y versión de política al confirmar el slice completo; cualquier cambio concurrente obliga a recalcular. El resultado incluye host por VM, consumo por franja, ratios efectivos, identificador de calibración si existe y motivos de descarte. BFD es una heurística: la ausencia de un plan no demuestra que no exista otra combinación factible.
+![Diagrama de flujo del VM Placement con BCDP v2](../Laboratorio_md/LAB7/diagramas/flujo_vm_placement.png)
 
-Para limitar el tiempo de planificación se usan una instantánea coherente, escenarios precalculados, consultas paralelas acotadas y un plazo máximo configurable para todo el intento, incluidos sus recálculos. Se comprueba el plazo durante la búsqueda y se devuelve PLANNING_TIMEOUT si vence, sin reservas parciales. El presupuesto se fija y valida con mediciones del servicio; el ZIP no lo implementa aún. Con N VMs, M hosts y H franjas, la búsqueda evita enumerar todas las combinaciones y evalúa hasta N × M × H casos, más el costo acotado de los escenarios y la ordenación.
+*Flujo del VM Placement implementado. Fuente: LAB7, diagrama (f).*
+
+VM Placement no reserva: devuelve el plan; el Slice Manager lo escribe en la especificación y el Platform Manager lo reserva de forma atómica. Si otro slice tomó la capacidad entre el cálculo y la reserva (409), el Slice Manager vuelve a planificar con datos frescos, hasta tres intentos, bajo un candado por proveedor.
+
+Tiempo de cálculo. El servicio fija un plazo de 1 s por cálculo y lo comprueba durante la búsqueda; si vence responde PLANNING_TIMEOUT sin reservas parciales y el slice se rechaza con ese motivo. Con N VMs y M hosts, el llenado de un host evalúa O(N) candidatas por VM colocada y la apertura de hosts simula k = 3 llenados; el costo crece de forma polinómica, sin enumerar combinaciones. Medido sobre el código del servicio: 192 ms de media y 344 ms como máximo con 240 VMs y 40 hosts; unos 0,6 s con 500 VMs (4.7.10).
 
 ### 4.7.5 Monitoreo y respuesta
 
@@ -762,11 +772,22 @@ Formulación empírica para el solver. Con N_b escenarios de igual peso y percen
 
 Energía y valor económico. La consolidación puede facilitar una política futura de bajo consumo, pero y_h describe ocupación y no el estado eléctrico. El ahorro sería E_ref − E_plan en kWh durante el mismo horizonte y con la misma carga atendida, con potencia por estado, utilización y costo de transiciones medidos. El costo evitado requeriría además una tarifa; la ganancia financiera necesitaría ingresos y costos de operación. Esos datos no constan en esta evaluación, por lo que no se asignan watts, soles ni porcentajes de ahorro al resultado.
 
-Papel de BFD y del modelo estocástico. BFD aproxima el objetivo: cada elección de un host ya ocupado evita incrementar Σ_h y_h; el mejor ajuste reduce el espacio residual y puede facilitar la consolidación posterior. Los perfiles estocásticos determinan qué combinaciones son admisibles según su demanda conjunta. El término pertinente es optimización discreta y cuantificación del objetivo; no se redondea una solución continua. La heurística no garantiza el máximo Z ni elimina el carácter combinatorio. Su calidad se mide contra un óptimo certificado mediante Δhosts = hosts_BFD − hosts_óptimo y con la tasa de solicitudes factibles que BFD no resuelve.
+Papel de BCDP v2 y del modelo estocástico. BCDP v2 aproxima el objetivo: llenar primero los hosts ocupados no incrementa Σ_h y_h, el producto punto empaqueta varias dimensiones a la vez y la eliminación intenta vaciar hosts recién abiertos. BFD, propuesto inicialmente, ordena por una sola dimensión y fragmenta la capacidad en cuatro dimensiones (4.7.10). Los perfiles estocásticos determinan qué combinaciones son admisibles según su demanda conjunta. El término pertinente es optimización discreta y cuantificación del objetivo; no se redondea una solución continua. La heurística no garantiza el máximo Z ni elimina el carácter combinatorio. Su calidad se mide contra un óptimo certificado mediante Δhosts = hosts_heurística − hosts_óptimo y con la tasa de solicitudes factibles que la heurística no resuelve.
 
 ### 4.7.10 Evaluación reproducible con solver
 
-Se ejecutó el 31 de octubre de 2026 una prueba sintética de la función objetivo con scipy.optimize.milp y HiGHS. Se ensayaron 40 instancias: diez por tamaño y tres repeticiones por instancia, para 120 ejecuciones de cada método. Las semillas fueron 20261031 a 20261040 por tamaño. Se excluyeron importación, generación de datos y una ejecución previa de calentamiento. El entorno fue Linux, Python 3.12.14, SciPy 1.17.0, NumPy 2.3.5 y CPU AMD EPYC 9V74; HiGHS usó un hilo, presolve, brecha relativa solicitada de cero y límite interno de 3 s por ejecución. El entorno es compartido, no un worker VNRT. \[8, 10\]
+**Evaluación de BCDP v2 (5 de diciembre de 2026).** Se comparó BCDP v2 con BFD y con el óptimo de CP-SAT (OR-Tools) usando el mismo código del servicio `vm-placement` y el mismo modelo de cuatro dimensiones y objetivo Z. Se usaron 360 instancias del generador original de bcdp2.py (6 a 240 VMs, 3 a 40 hosts, holguras 1,0/1,2/1,5, con y sin hosts ocupados; todas factibles por construcción) y 60 instancias del tamaño del clúster con los tamaños de VM de la interfaz. Script: `tools/benchmark_placement/benchmark.py`; resultados: `docs/evidencias/benchmark_placement/`.
+
+| **Métrica (360 instancias del generador)** | **BCDP v2** | **BFD** |
+|---|---|---|
+| Sin plan en instancias factibles | 7 (1,9 %) | 226 (62,8 %) |
+| Igual al óptimo (259 con óptimo certificado) | 235 (90,7 %) | 27 (10,4 %) |
+| Hosts de más frente al óptimo: media / peor caso | 0,07 / 1 | 1,63 / 7 |
+| Tiempo con 240 VMs: media / máximo | 192 / 344 ms | 6 / 8 ms |
+
+CP-SAT no certificó el óptimo en 10 s para 39 de 60 instancias de 120 VMs ni para 59 de 60 de 240 VMs, lo que confirma la decisión de no depender de un solver con tiempo variable. En las 38 instancias factibles del tamaño del clúster, BFD alcanzó el óptimo en 38 y BCDP v2 en 36: el refinamiento puede cambiar una VM grande por dos pequeñas y dejar la grande sin destino por CPU real. Ejecutar el núcleo con y sin refinamiento y conservar el menor Z resuelve esos dos casos con un 30 % más de tiempo; queda documentado como mejora evaluada. La lectura completa está en `docs/evidencias/benchmark_placement/INTERPRETACION.md`.
+
+**Evaluación previa de BFD (EX1).** Se ejecutó el 31 de octubre de 2026 una prueba sintética de la función objetivo con scipy.optimize.milp y HiGHS. Se ensayaron 40 instancias: diez por tamaño y tres repeticiones por instancia, para 120 ejecuciones de cada método. Las semillas fueron 20261031 a 20261040 por tamaño. Se excluyeron importación, generación de datos y una ejecución previa de calentamiento. El entorno fue Linux, Python 3.12.14, SciPy 1.17.0, NumPy 2.3.5 y CPU AMD EPYC 9V74; HiGHS usó un hilo, presolve, brecha relativa solicitada de cero y límite interno de 3 s por ejecución. El entorno es compartido, no un worker VNRT. \[8, 10\]
 
 Entradas y alcance. Cada host sintético tiene 4 CPU de referencia, techo de 8 vCPU, 2.8 GiB de RAM neta, 18 GiB de disco neto, 12 puertos virtuales y 100 Mbit/s. Las VMs usan 1 o 2 vCPU, 0.5/0.75/1 GiB de RAM, 2/3/4 GiB de disco, dos puertos y 10/20/30 Mbit/s. Se usan 24 franjas con 60 escenarios de un minuto por franja y tres escenarios adicionales de estrés, con un factor temporal común para conservar dependencia. Parte de las instancias incluye una VM previa fija, incompatibilidades o un host con telemetría vencida. Se fijan ratios CPU 2.0, RAM 1.0 y disco 1.0. Son perfiles artificiales; no equivalen a 24 horas de monitoreo real ni validan la calibración del clúster.
 
@@ -787,9 +808,26 @@ Calidad observada. De 14 instancias con óptimo certificado, BFD produjo un plan
 
 Control independiente. Cada plan devuelto se verificó contra las capacidades, compatibilidades y todos los escenarios de CPU. Tres instancias pequeñas adicionales coincidieron con enumeración completa de las 3⁵ asignaciones posibles por instancia. También se comprobó un contraejemplo: con capacidad de admisión 3.4 CPU, fondo de 0.2 y seis picos simultáneos de 1.92, 1.60, 0.96, 0.64, 0.64 y 0.64 CPU, BFD ocupa tres hosts. El solver usa dos con grupos (1.92, 0.64, 0.64) y (1.60, 0.96, 0.64), cuyo total más fondo es 3.4 por host. Con solo dos hosts, BFD rechaza ese mismo caso factible. Los perfiles del contraejemplo varían en el tiempo y conservan esos picos conjuntos.
 
-Conclusión de diseño. La prueba respalda BFD como primer intento de baja latencia para aproximar la consolidación, pero no como garantía de óptimo ni como prueba de falta de capacidad. El componente estocástico aporta el filtro de riesgo; no corrige por sí solo decisiones voraces deficientes. En clústeres pequeños, estos tiempos también hacen razonable evaluar el solver como respaldo si BFD falla, dentro del plazo global. Si el solver termina sin certificado, se distingue solución factible, inviabilidad demostrada y estado no resuelto. Cualquier respaldo debe conservar ratios, restricciones, atomicidad del slice y revalidación de reservas; su integración sigue pendiente.
+Conclusión de la evaluación previa (superada por la de BCDP v2). La prueba respaldaba BFD como primer intento de baja latencia para aproximar la consolidación, pero no como garantía de óptimo ni como prueba de falta de capacidad. El componente estocástico aporta el filtro de riesgo; no corrige por sí solo decisiones voraces deficientes. En clústeres pequeños, estos tiempos también hacen razonable evaluar el solver como respaldo si BFD falla, dentro del plazo global. Si el solver termina sin certificado, se distingue solución factible, inviabilidad demostrada y estado no resuelto. Cualquier respaldo debe conservar ratios, restricciones, atomicidad del slice y revalidación de reservas; su integración sigue pendiente.
 
 La validación posterior requiere trazas reales de CPU, RAM y disco, mediciones fuera de la ventana de ajuste, estado efectivo del proveedor y tiempos en el entorno objetivo. El ahorro de energía solo podrá cuantificarse con un modelo de potencia validado y acciones reales sobre el estado de los hosts. Los resultados de esta sección no acreditan ahorro eléctrico, disponibilidad en producción ni cumplimiento de la validación de implementación EX2.
+
+### 4.7.11 Estado de implementación (EX2)
+
+| **Elemento del diseño** | **Estado** | **Cómo se cumple hoy** |
+|---|---|---|
+| Heurística de colocación | Implementado | BCDP v2 en `services/vm-placement` (engine.py, planner.py) |
+| Función objetivo Z y 4 dimensiones | Implementado | Validador independiente; motivo de rechazo con el recurso faltante |
+| Sobreasignación CPU 2:1, RAM y disco 1:1 | Implementado | `PLACEMENT_CPU_RATIO = 2.0`; RAM y disco sin sobreasignar; en Linux el disco sale del libre real menos margen, reservas e imágenes |
+| CPU real ≤ 85 % | Implementado | Linux: medida por los agentes. OpenStack: máximo entre la carga de 1 min del compute y la CPU medida de las VMs de G5 (diagnósticos de Nova) |
+| Telemetría vigente | Implementado | Muestra cada 10 s (el diseño preveía 5 s); edad > 15 s descarta el host |
+| Asignaciones recientes no visibles en la telemetría | Implementado | Registro de planes admitidos durante 90 s |
+| Zona de disponibilidad y VMs fijadas | Implementado | Filtro duro; OpenStack `availability_zone = "zona:host"` |
+| Slice completo, reserva atómica y reintento | Implementado | Todo o nada; 409 → nuevo plan, hasta 3 intentos |
+| Límite de tiempo | Implementado | 1 s → PLANNING_TIMEOUT |
+| Vista previa del plan | Implementado | `POST /v1/placements/preview` y botón «Ver ubicación prevista» |
+| Perfiles P99 por franja y Calibración de Sobreasignación | Diseño | Sin perfil validado se aplica el caso conservador del propio diseño (4.7.3): demanda completa de las vCPU |
+| OVERLOAD y readmisión (> 90 % durante 30 s) | Parcial | Alerta CpuAlta (> 85 %) en Prometheus; el host deja de recibir VMs mientras supere el límite |
 
 # 5. Flujos integrados del sistema
 
