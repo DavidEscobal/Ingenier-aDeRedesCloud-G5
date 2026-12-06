@@ -1,4 +1,4 @@
-"""Núcleo BCDP v2 y BFD (referencia), tomados de vm-placement_md/bcdp2.py sin cambios de lógica.
+"""Núcleo BCDP v2 y BFD (referencia), tomados de vm-placement_md/bcdp2.py; bcdp_v2 corre en doble pasada.
 
 Cambios respecto del original:
 - `vectores` lee la instancia ya construida por el adaptador (`_cap`, `_uso`, `_dem`).
@@ -163,10 +163,25 @@ CONFIGS = [dict(k=3, gamma=2.0), dict(k=3, gamma=0.0), dict(k=5, gamma=1.0), dic
 
 
 def bcdp_v2(d, configs=CONFIGS, deadline=None):
-    """Llenado refinado + reparación + eliminación; las configuraciones siguientes son solo respaldo."""
+    """Llenado + reparación + eliminación, en doble pasada: con refinamiento y sin él; se queda con el menor Z
+    (empate: la refinada). El refinamiento optimiza cada host por separado y a veces deja sin destino una VM grande
+    que la pasada sin refinar sí ubica. Si la segunda pasada agota el plazo, se usa la primera. Las configuraciones
+    siguientes son solo respaldo cuando ninguna pasada encuentra plan."""
     for c in configs:
-        asg = _bcdp_nucleo(d, refinar=True, reparar=True, eliminar=True, deadline=deadline, **c)
-        if asg is not None: return asg
+        mejor = None
+        for refinar in (True, False):
+            try:
+                asg = _bcdp_nucleo(d, refinar=refinar, reparar=True, eliminar=True, deadline=deadline, **c)
+            except Timeout:
+                if mejor is not None:
+                    break
+                raise
+            if asg is not None:
+                ok, z = validar(d, asg)
+                if ok and (mejor is None or z < mejor[0]):
+                    mejor = (z, asg)
+        if mejor is not None:
+            return mejor[1]
     return None
 
 

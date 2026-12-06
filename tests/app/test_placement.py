@@ -5,6 +5,7 @@ import os
 import random
 import secrets
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -86,6 +87,35 @@ class Engine(unittest.TestCase):
                 self.assertTrue(ok, (N, M, semilla, holg))
                 zs.append(z)
             self.assertAlmostEqual(sum(zs) / len(zs), z_medio, places=1)
+
+    def test_doble_pasada_casos_del_tamano_del_cluster(self):
+        # Instancias vnrt-17 y vnrt-41 del benchmark (docs/evidencias/benchmark_placement): con solo la pasada
+        # refinada, la primera se rechazaba aunque cabía (óptimo Z=4) y la segunda abría un host de más (óptimo Z=0).
+        cap = [[8, 340, 3935, 9216]] * 6
+        vnrt17 = {"N": 10, "M": 6, "a": [0, 1, 1, 0, 0, 0], "_cap": cap,
+                  "_uso": [[0, 0, 512, 0], [1, 100, 1536, 2048], [2, 200, 2048, 3072], [0, 0, 512, 0],
+                           [0, 0, 512, 0], [0, 0, 512, 0]],
+                  "_dem": [[1, 100, 512, 1024], [1, 100, 512, 1024], [2, 200, 2048, 4096], [1, 100, 1024, 4096],
+                           [2, 200, 1024, 2048], [2, 200, 2048, 4096], [2, 200, 1024, 2048], [2, 200, 2048, 4096],
+                           [1, 100, 1024, 2048], [1, 100, 1024, 2048]]}
+        vnrt41 = {"N": 5, "M": 6, "a": [1, 0, 1, 1, 1, 1], "_cap": cap,
+                  "_uso": [[2, 200, 1536, 5120], [0, 0, 512, 0], [1, 100, 1536, 4096], [1, 100, 1024, 1024],
+                           [2, 200, 1536, 5120], [2, 200, 1536, 2048]],
+                  "_dem": [[1, 100, 1024, 4096], [2, 200, 2048, 4096], [2, 200, 2048, 4096], [1, 100, 1024, 4096],
+                           [1, 100, 1024, 4096]]}
+        for d, z_optimo in ((vnrt17, 4), (vnrt41, 0)):
+            ok, z = engine.validar(d, engine.bcdp_v2(d))
+            self.assertTrue(ok)
+            self.assertEqual(z, z_optimo)
+
+    def test_doble_pasada_conserva_la_primera_si_vence_el_plazo(self):
+        d = generar_datos(240, 40, 5, 10, 1.2)
+        t0 = time.monotonic()
+        engine._bcdp_nucleo(d, refinar=True, reparar=True, eliminar=True, **engine.CONFIGS[0])
+        primera = time.monotonic() - t0
+        # Plazo holgado para la pasada refinada; si la segunda no termina a tiempo, se devuelve la primera.
+        asg = engine.bcdp_v2(d, deadline=time.monotonic() + primera * 1.5)
+        self.assertTrue(engine.validar(d, asg)[0])
 
     def test_validador(self):
         d = control(2)
