@@ -153,6 +153,17 @@ class Planner(unittest.TestCase):
         self.assertEqual(r["status"], "HEURISTIC_NO_PLAN")
         self.assertIn("vCPU insuficiente", r["reason"])
 
+    def test_motivo_de_rechazo_con_unidades(self):
+        # 2 hosts de 4 núcleos (límite 85 % = 3,40), 2,75 GB de RAM y 5 GB de disco; 3 VMs de 2 GB de RAM.
+        r = plan(request([host(1), host(2)], [vm(i, ram_mb=2048) for i in range(3)]))
+        self.assertEqual(r["status"], "HEURISTIC_NO_PLAN")
+        self.assertIn("RAM insuficiente: se piden 6,0 GB y quedan 5,5 GB libres", r["reason"])
+        r = plan(request([host(1)], [vm(1, vcpus=2, cpu_cent=400)]))
+        self.assertIn("CPU real insuficiente: se piden 4,00 núcleos y quedan 3,40 núcleos libres", r["reason"])
+        r = plan(request([host(1), host(2)], [vm(1, ram_mb=2048), vm(2, ram_mb=2048), vm(3, ram_mb=1024)]))
+        self.assertIn("no hay reparto válido", r["reason"])
+        self.assertIn("server1 2,8 GB", r["reason"])
+
     def test_determinista(self):
         req = request([host(i) for i in range(1, 5)], [vm(i, cpu_cent=30 + 7 * i) for i in range(8)])
         self.assertEqual(plan(req)["plan"], plan(req)["plan"])
