@@ -144,13 +144,14 @@ Ejemplo real (15/11/2026): `server1 libre 6494 MB de 9749 | reservable 6 GB, asi
 | First-Fit | Primer host donde cabe | Rápido | Fragmenta; depende del orden |
 | Best-Fit | Host que queda más lleno | Consolida | Deja huecos pequeños inútiles |
 | Worst-Fit / spread | Host más libre | Equilibra carga | Ocupa todos los hosts; no consolida |
-| FFD / BFD (decreasing) | Ordena VMs de mayor a menor y aplica First/Best-Fit | Mejor que sin ordenar | Una sola dimensión de orden; en 4 dimensiones falla mucho (BFD del HLD: 170/360 sin plan) |
+| FFD / BFD (decreasing) | Ordena VMs de mayor a menor y aplica First/Best-Fit | Mejor que sin ordenar | Una sola dimensión de orden; en 4 dimensiones falla mucho (BFD del HLD: 226/360 sin plan) |
 | Producto punto (tipo Tetris) | Elige la VM cuya demanda se alinea con lo libre del host | Multidimensional | Codicioso, sin corrección posterior |
-| **BCDP v2 (elegida)** | Llena host por host con producto punto, refina con intercambios, repara y elimina hosts | 1/360 sin plan, +0,05 hosts sobre el óptimo, 95 % óptimo | Más lento (≈ 170 ms en 240 VMs; límite de 1 s) |
+| **BCDP v2 (elegida)** | Llena host por host con producto punto, refina con intercambios, repara y elimina hosts | 7/360 sin plan, +0,07 hosts sobre el óptimo, 90,7 % óptimo | Más lento (≈ 190 ms en 240 VMs; límite de 1 s) |
 | Solver exacto (CP-SAT) | Programación entera | Óptimo | Tiempo impredecible; usado solo como referencia |
 
-La comparación se hizo contra CP-SAT en 360 instancias de 6 a 240 VMs y 3 a 40 hosts
-(`vm-placement_md/G5_Documentacion_Ex1_Fase2_DETALLADA_Claude.md`, sección 2).
+La comparación se hizo contra CP-SAT en 360 instancias de 6 a 240 VMs y 3 a 40 hosts, más 60 instancias del tamaño
+del clúster (reproducible: `tools/benchmark_placement/benchmark.py`; resultados en
+`docs/evidencias/benchmark_placement/RESUMEN.md` y lectura en `INTERPRETACION.md`).
 
 ### d) Sin un componente central: evitar conflictos, optimizar y facilitar la orquestación
 

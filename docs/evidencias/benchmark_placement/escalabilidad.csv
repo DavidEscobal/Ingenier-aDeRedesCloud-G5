@@ -1,0 +1,10 @@
+N,M,semilla,bcdp_estado,bcdp_z,bcdp_ms,bcdp1s_estado,bcdp1s_ms,bfd_estado,bfd_z,bfd_ms
+500,80,0,plan,39,591.3,plan,609.7,sin_plan,,22.6
+500,80,1,plan,39,546.2,plan,529.3,sin_plan,,20.4
+500,80,2,plan,38,572.4,plan,519.8,sin_plan,,23.2
+1000,160,0,plan,79,2189.4,timeout,1000.1,sin_plan,,93.7
+1000,160,1,plan,78,1961.2,timeout,1000.3,sin_plan,,89.0
+1000,160,2,plan,77,1972.2,timeout,1000.3,sin_plan,,89.3
+2000,320,0,plan,153,8600.5,timeout,1000.4,sin_plan,,359.9
+2000,320,1,plan,155,6947.4,timeout,1000.5,sin_plan,,279.1
+2000,320,2,plan,154,7714.4,timeout,1000.7,sin_plan,,396.8
