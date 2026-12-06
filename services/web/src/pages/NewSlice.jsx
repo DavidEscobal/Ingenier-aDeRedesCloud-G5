@@ -7,7 +7,7 @@ import PlacementPreview from './PlacementPreview.jsx'
 
 // Nuevo slice = elegir una topología (predefinida o guardada en el editor), el proveedor, el nombre y el curso.
 // El catálogo (formas, tamaños, imágenes, proveedores) lo da el topology-manager: nada fijo en este código.
-const PROVIDER_LABEL = { openstack: 'OpenStack', linux: 'Linux (clúster server1–3)', auto: 'Automático (el VM Placement elige)' }
+const PROVIDER_LABEL = { openstack: 'OpenStack', linux: 'Linux (clúster server2–4)', auto: 'Automático (el VM Placement elige)' }
 const GUEST_USER = /^[a-z][a-z0-9_-]{0,30}$/
 
 export default function NewSlice() {

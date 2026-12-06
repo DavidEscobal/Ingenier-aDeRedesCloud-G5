@@ -46,6 +46,15 @@ def eligible(hosts, zone, policy):
     return ok, out
 
 
+def amount(q, x):
+    """Cantidad de la dimensión q en unidades legibles: vCPU enteras, núcleos (centésimas) y GB (MB)."""
+    if q == 0:
+        return "%d vCPU" % x
+    if q == 1:
+        return ("%.2f" % (x / 100)).replace(".", ",") + " núcleos"
+    return ("%.1f" % (x / 1024)).replace(".", ",") + " GB"
+
+
 def shortage(caps, usos, dems, ids):
     """Explica por qué no hay plan: recurso total insuficiente o una VM que no cabe en ningún host."""
     msgs = []
@@ -53,21 +62,22 @@ def shortage(caps, usos, dems, ids):
         free = sum(max(0, c[q] - u[q]) for c, u in zip(caps, usos))
         need = sum(d[q] for d in dems)
         if need > free:
-            msgs.append("%s insuficiente: se piden %d y quedan %d libres" % (DIM_NAMES[q], need, free))
+            msgs.append("%s insuficiente: se piden %s y quedan %s libres" % (DIM_NAMES[q], amount(q, need), amount(q, free)))
     if not msgs:
         for d in dems:
             if not any(all(u[q] + d[q] <= c[q] for q in range(DIMS)) for c, u in zip(caps, usos)):
                 msgs.append("una VM (%s) no cabe entera en ningún servidor" %
-                            ", ".join("%s=%d" % (DIM_NAMES[q], d[q]) for q in range(DIMS)))
+                            ", ".join("%s %s" % (DIM_NAMES[q], amount(q, d[q])) for q in range(DIMS)))
                 break
     if not msgs:
         def ratio(q):
             free = sum(max(0, c[q] - u[q]) for c, u in zip(caps, usos))
             return sum(d[q] for d in dems) / free if free else float("inf")
         q = max(range(DIMS), key=ratio)
-        per_host = ", ".join("%s %d" % (i, max(0, c[q] - u[q])) for i, c, u in zip(ids, caps, usos))
+        per_host = ", ".join("%s %s" % (i, amount(q, max(0, c[q] - u[q]))) for i, c, u in zip(ids, caps, usos))
         msgs.append("no hay reparto válido: la capacidad libre está repartida entre servidores; recurso más "
-                    "ajustado: %s (se piden %d; libre por servidor: %s)" % (DIM_NAMES[q], sum(d[q] for d in dems), per_host))
+                    "ajustado: %s (se piden %s; libre por servidor: %s)"
+                    % (DIM_NAMES[q], amount(q, sum(d[q] for d in dems)), per_host))
     return "; ".join(msgs)
 
 
