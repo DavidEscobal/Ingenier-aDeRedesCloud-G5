@@ -435,7 +435,7 @@ sudo ping -c3 10.100.10.5
 
 | Pregunta | Respuesta |
 |---|---|
-| ¿Por qué BCDP v2 y no otro algoritmo? | Comparado con el óptimo de CP-SAT en 360 instancias: falló 1/360 frente a 170/360 de BFD, quedó a +0,05 hosts del óptimo en promedio y tarda ~170 ms con 240 VMs. Guía: `Laboratorio_md/LAB7/G5_Guia_Muy_Detallada_BCDP_v2_VM_Placement_Lab7.md` |
+| ¿Por qué BCDP v2 y no otro algoritmo? | Comparado con el óptimo de CP-SAT en 360 instancias (6–240 VMs): sin plan en 7/360 frente a 226/360 de BFD; igual al óptimo en el 90,7 % y como máximo 1 servidor de más; ~190 ms de media con 240 VMs, nunca más de 1 s. En el tamaño del clúster actual BFD rinde igual; BCDP gana cuando el problema crece. Detalle: `docs/evidencias/benchmark_placement/INTERPRETACION.md` |
 | ¿Cómo reacciona al estrés? | Por la restricción de CPU real al 85 %: si un servidor la supera, deja de recibir VMs. La medición llega del monitoreo |
 | ¿Y las VMs que hoy consumen poco pero luego suben? | Las nuevas se cuentan al 100 %; el tope de 2 vCPU por núcleo acota la sobreasignación; el registro de 90 s cubre las que aún arrancan |
 | ¿Mueve VMs ya desplegadas? | No. Solo planifica las nuevas; no hay migración en vivo |
