@@ -38,9 +38,10 @@ código que corre en el servicio `vm-placement` (revisión a9a1d92, desplegada e
   Causa: el paso de *refinamiento* de BCDP cambia una VM grande por dos chicas para llenar mejor un servidor; la grande
   luego no cabe por CPU real en los demás ocupados. La ventaja de BCDP aparece cuando el problema crece o se ajusta
   (puntos 1–3), que es lo que pide el curso: escalar más allá del clúster actual.
-- **Mejora posible (no aplicada):** ejecutar el núcleo de BCDP con y sin refinamiento y quedarse con el menor Z
-  resuelve las 2 instancias VNRT (38/38 óptimas), recupera 1 de los 7 rechazos del generador y cuesta ~30 % más de
-  tiempo (257 ms de media con 240 VMs). Sigue siendo una heurística pura.
+- **Mejora aplicada después (PR #3, doble pasada):** ejecutar el núcleo de BCDP con y sin refinamiento y quedarse con
+  el menor Z resuelve las 2 instancias VNRT (38/38 óptimas) y recupera 1 de los 7 rechazos del generador (6/360), a
+  cambio de más tiempo (283 ms de media con 240 VMs). Sigue siendo una heurística pura. Las cifras de arriba son de
+  la versión de una pasada; las de la doble pasada están en [DOBLE_PASADA.md](DOBLE_PASADA.md).
 - **CP-SAT recibió el plan de BCDP como punto de partida** y una cota inferior volumétrica válida; eso solo sirve para
   certificar óptimos, no cambia cuál es el óptimo. Sus tiempos son de referencia, no una comparación justa de velocidad.
 - Medido en un equipo de 2 núcleos; el app server puede ser más lento o más rápido.

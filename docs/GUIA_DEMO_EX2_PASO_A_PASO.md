@@ -55,7 +55,7 @@ rúbrica del Ex2 (`requerimientos_md/Cambios_Fase1_Fase2_Requerimientos_EX2.md`,
 1. **Disco en OpenStack (pasos 3 → 11).** Cada worker tiene **9 GB** de disco. Lo simulé con el algoritmo real:
    - Con las 3 VMs del paso 3 (4 GB cada una), quedan 15 GB libres y el Anexo pide 21 GB
      (4 × Ubuntu 24.04 de 4 GB + 2 × Ubuntu 20.04 de 2,5 GB). **El placement rechazará el Anexo** con
-     «disco insuficiente: se piden 21504 y quedan 15360 libres».
+     «disco insuficiente: se piden 21,0 GB y quedan 15,0 GB libres».
    - Eso **no es un fallo, es R4** («rechaza cuando no hay recursos, indicando la razón»). Se aprovecha en los
      pasos 7 y 13. Luego se pide permiso al JP para borrar las VMs del paso 3, y se despliega.
    - Con OpenStack vacío, el plan simulado es: worker1 = vm2, vm3, vm6 · worker2 = vm1, vm4 · worker3 = vm5 (Z = 3).
@@ -222,7 +222,7 @@ la sesión iniciada; se desplegó el 02/12 y aún no se usó en vivo.
 **Qué hacer:** **Nuevo slice** → la topología que se va a desplegar → proveedor OpenStack, zona `zona-b` → **Ver
 ubicación prevista**.
 
-- **Predicción con las VMs del paso 3 vivas:** el Anexo **no cabe por disco** («se piden 21504 y quedan 15360
+- **Predicción con las VMs del paso 3 vivas:** el Anexo **no cabe por disco** («se piden 21,0 GB y quedan 15,0 GB
   libres»). Mostrarlo en el panel. Esto se enlaza con el paso 13.
 - **Demostración de que reacciona a la carga** (opcional, 1 min, con la topología predefinida *lineal* de 3 VMs
   CirrOS):
@@ -435,7 +435,7 @@ sudo ping -c3 10.100.10.5
 
 | Pregunta | Respuesta |
 |---|---|
-| ¿Por qué BCDP v2 y no otro algoritmo? | Comparado con el óptimo de CP-SAT en 360 instancias (6–240 VMs): sin plan en 7/360 frente a 226/360 de BFD; igual al óptimo en el 90,7 % y como máximo 1 servidor de más; ~190 ms de media con 240 VMs, nunca más de 1 s. En el tamaño del clúster actual BFD rinde igual; BCDP gana cuando el problema crece. Detalle: `docs/evidencias/benchmark_placement/INTERPRETACION.md` |
+| ¿Por qué BCDP v2 y no otro algoritmo? | Comparado con el óptimo de CP-SAT en 360 instancias (6–240 VMs), con la doble pasada desplegada: sin plan en 6/360 frente a 226/360 de BFD; como máximo 1 servidor de más; en el tamaño del clúster, óptimo en 38/38 (igual que BFD). ~280 ms de media con 240 VMs, nunca más de 1 s. BCDP gana cuando el problema crece. Detalle: `docs/evidencias/benchmark_placement/INTERPRETACION.md` y `DOBLE_PASADA.md` |
 | ¿Cómo reacciona al estrés? | Por la restricción de CPU real al 85 %: si un servidor la supera, deja de recibir VMs. La medición llega del monitoreo |
 | ¿Y las VMs que hoy consumen poco pero luego suben? | Las nuevas se cuentan al 100 %; el tope de 2 vCPU por núcleo acota la sobreasignación; el registro de 90 s cubre las que aún arrancan |
 | ¿Mueve VMs ya desplegadas? | No. Solo planifica las nuevas; no hay migración en vivo |
